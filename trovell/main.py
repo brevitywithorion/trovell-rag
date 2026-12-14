@@ -90,7 +90,6 @@ def _upload_filename(file: UploadFile) -> str:
     return name or "upload.bin"
 
 
-app = FastAPI(title="Trovell")
 job_store = JobStore(db_path=str(data_path("JOB_DB_PATH", "jobs.db")))
 # Per-doc concurrency cap for batch ingest. BackgroundTasks fires one
 # task per file and would otherwise allow unbounded parallelism, which
