@@ -13,7 +13,7 @@ page it came from.
 pip install trovell-rag
 ```
 
-![trovell benchmark: R@5 0.762 on 23 documents — Docling 0.688, Unstructured 0.622](docs/images/benchmark.png)
+![trovell benchmark: R@5 0.762 on 23 documents — Docling 0.691, Unstructured 0.621](docs/images/benchmark.png)
 
 - **Python:** 3.10+
 - **Vector DB:** SQLite (default), Qdrant or pgvector
@@ -137,13 +137,13 @@ omitted follows `RERANK_ENABLED`.
   "hybrid": true,
   "score_type": "rrf",
   "count": 8,
-  "corpus_chunks": 1451,
+  "corpus_chunks": 1102,
   "took_ms": 41,
   "results": [
     {
       "rank": 1, "score": 0.78, "chunk_id": "…", "doc_id": "policy",
       "text": "…", "page_number": 3, "section_path": ["Retention"],
-      "element_type": "paragraph", "chunking_strategy": "structure_aware",
+      "element_type": "paragraph", "chunking_strategy": "balanced",
       "is_parent": false, "parent_id": null
     }
   ]
@@ -339,9 +339,9 @@ On the 23 documents that carry a question set:
 
 | system | R@5 | R@10 | MRR | parse time | peak RSS |
 |---|---|---|---|---|---|
-| **trovell** | **0.762** | **0.821** | **0.599** | 57 s | 976 MB |
-| docling | 0.688 | 0.728 | 0.540 | 554 s | 3482 MB |
-| unstructured | 0.622 | 0.686 | 0.484 | 195 s | 855 MB |
+| **trovell** | **0.762** | **0.821** | **0.598** | 69 s | **989 MB** |
+| docling | 0.691 | 0.729 | 0.543 | 468 s | 3,099 MB |
+| unstructured | 0.621 | 0.684 | 0.486 | 169 s | 854 MB |
 
 *pdfplumber · balanced chunking · bge-large · dense retrieval
 fused with BM25 (RRF) · reranker off · 23 documents · 700 questions.*
@@ -350,9 +350,16 @@ fused with BM25 (RRF) · reranker off · 23 documents · 700 questions.*
 over that corpus — the memory one process held at its highest. The
 embedder ran in a separate process and is in none of these numbers.*
 
+*360 of the 700 questions — the hard, implicit and unanswerable tiers —
+have not been human-reviewed, so these numbers are provisional until
+they are.*
+
+Every number above, what it was measured on, and the commands to
+re-run it are in [`latest_benchmarks.md`](latest_benchmarks.md).
+
 The difference against Docling is inside the confidence interval; the
-separation is in cost — trovell parses the corpus in a tenth of the time
-and under a third of the memory.
+separation is in cost — trovell parses the corpus in about a seventh of
+the time and under a third of the memory.
 
 `POST /search` runs **hybrid retrieval**: the dense ranking, plus a
 sparse BM25 ranking fused with it by reciprocal rank fusion. The sparse

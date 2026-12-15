@@ -241,10 +241,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--store", default=None, help="the store the serve phase reads")
     args = parser.parse_args(argv)
 
-    from trovell.config import env_str
+    from trovell.config import env_bool, env_str
     from trovell.embedder_config import build_embedder
     from trovell.local_store import SqliteAdapter
     from trovell.pipeline import ingest_document
+    from trovell.smart_chunker import DEFAULT_CHUNKING_MODE
     from trovell.universal_parser import UniversalParser
 
     embedder = build_embedder()
@@ -258,7 +259,26 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"no documents under {corpus}", file=sys.stderr)
         return 1
 
-    parser_ = UniversalParser()
+    # The OCR adapter, wired the way the service, the worker and the CLI
+    # wire it. Without it a page with no text layer is unreadable, the
+    # document fails to ingest, and the corpus measured is not the corpus
+    # that ships — a measurement of a different product.
+    ocr_adapter = None
+    if env_bool("OCR_ENABLED"):
+        try:
+            from trovell.ocr_adapter import build_ocr_adapter
+
+            ocr_adapter = build_ocr_adapter(
+                lang=env_str("OCR_LANG"),
+                tesseract_cmd=env_str("TESSERACT_CMD") or None,
+            )
+        except Exception as exc:
+            print(f"  OCR unavailable ({type(exc).__name__}: {exc})")
+    ocr_name = (
+        (env_str("OCR_PROVIDER") or "tesseract") if ocr_adapter is not None else "off"
+    )
+
+    parser_ = UniversalParser(ocr_adapter=ocr_adapter)
 
     # A scratch store, so the measurement is not polluted by whatever
     # corpus is already on this machine.
@@ -271,10 +291,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"measuring {len(documents)} documents from {corpus}")
     print(f"  embedder: {type(embedder).__name__} dim={embedder.dimension}")
     print(f"  backend:  {env_str('EMBED_BASE_URL')}")
+    print(f"  ocr:      {ocr_name}")
     print()
 
     started = time.perf_counter()
     chunks_written = 0
+    failed: list[str] = []
     for doc_id, path in documents:
         doc_started = time.perf_counter()
         try:
@@ -293,6 +315,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 f"{time.perf_counter() - doc_started:>7.2f}s"
             )
         except Exception as exc:
+            failed.append(doc_id)
             print(f"  {doc_id:<32} FAILED {type(exc).__name__}: {exc}")
     ingest_seconds = time.perf_counter() - started
     peak = peak_mb()
@@ -317,6 +340,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     measurement = {
         "documents": len(documents),
+        "documents_ingested": len(documents) - len(failed),
+        "documents_failed": failed,
         "chunks": chunks_written,
         "ingest_seconds": round(ingest_seconds, 1),
         "peak_mb": round(peak),
@@ -329,6 +354,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         "embedder": type(embedder).__name__,
         "embedder_dim": embedder.dimension,
         "backend": env_str("EMBED_BASE_URL"),
+        "ocr": ocr_name,
+        "pdf_backend": env_str("TROVELL_PDF_BACKEND") or "pdfplumber",
+        "chunking_mode": DEFAULT_CHUNKING_MODE,
         "store": "sqlite",
         "machine": subprocess.run(
             ["sysctl", "-n", "machdep.cpu.brand_string"],

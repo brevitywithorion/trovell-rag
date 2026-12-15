@@ -1,9 +1,9 @@
 {
-  "generated": "2026-12-06T10:19:44.638864+00:00",
+  "generated": "2026-12-15T16:10:11.634539+00:00",
   "runs": [
-    "2026-12-06T10:01:07.624797+00:00",
-    "2026-12-06T10:05:35.733777+00:00",
-    "2026-12-06T10:10:26.829883+00:00"
+    "2026-12-15T15:46:39.685032+00:00",
+    "2026-12-15T16:00:00.302751+00:00",
+    "2026-12-15T16:08:56.270838+00:00"
   ],
   "documents": 23,
   "questions": 700,
@@ -24,35 +24,35 @@
         0.843
       ],
       "recall_at_10": 0.821,
-      "mrr": 0.599,
-      "parse_seconds": 56.9,
-      "peak_rss_mb": 976,
+      "mrr": 0.598,
+      "parse_seconds": 69.4,
+      "peak_rss_mb": 989,
       "chunks": 1102
     },
     {
       "name": "docling",
-      "recall_at_5": 0.688,
+      "recall_at_5": 0.691,
       "recall_at_5_ci": [
-        0.565,
-        0.797
+        0.566,
+        0.804
       ],
-      "recall_at_10": 0.728,
-      "mrr": 0.54,
-      "parse_seconds": 554.0,
-      "peak_rss_mb": 3482,
+      "recall_at_10": 0.729,
+      "mrr": 0.543,
+      "parse_seconds": 468.2,
+      "peak_rss_mb": 3099,
       "chunks": 1811
     },
     {
       "name": "unstructured",
-      "recall_at_5": 0.622,
+      "recall_at_5": 0.621,
       "recall_at_5_ci": [
-        0.503,
-        0.739
+        0.502,
+        0.733
       ],
-      "recall_at_10": 0.686,
-      "mrr": 0.484,
-      "parse_seconds": 195.3,
-      "peak_rss_mb": 855,
+      "recall_at_10": 0.684,
+      "mrr": 0.486,
+      "parse_seconds": 169.5,
+      "peak_rss_mb": 854,
       "chunks": 2617
     }
   ]
