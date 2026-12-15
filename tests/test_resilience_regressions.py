@@ -15,6 +15,7 @@ The tests do not need a live Ollama, Qdrant or Postgres.
 """
 from __future__ import annotations
 
+import csv
 import io
 import sys
 import threading
@@ -25,6 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from trovell.adapters import build_store
+from trovell.mime import detect_mime
 from trovell.models import ChunkRecord, SourceMetadata
 from trovell.pipeline import ingest_document, run_ingestion
 from trovell.universal_parser import ParsedElement, UniversalParser
@@ -250,6 +252,49 @@ def test_ingest_rejects_corrupt_office_files(app_with_mocks, monkeypatch, extens
     assert filename in res.json()["detail"]
     assert "corrupt or unreadable" in res.json()["detail"]
     embedder.embed.assert_not_called()
+
+
+@pytest.mark.parametrize("detected", [None, "text/plain", "text/csv"])
+def test_ingest_rejects_oversized_csv_field(app_with_mocks, monkeypatch, detected):
+    app, _, embedder, _ = app_with_mocks
+    monkeypatch.setattr("trovell.main.parser", UniversalParser())
+    magic = MagicMock() if detected else None
+    if magic is not None:
+        magic.from_buffer.return_value = detected
+    monkeypatch.setitem(sys.modules, "magic", magic)
+    limit = csv.field_size_limit()
+    data = b"id,note\n1,short\n2," + b"x" * (limit + 1) + b"\n"
+
+    res = TestClient(app).post("/ingest", files={"files": ("notes.csv", data, "text/csv")})
+
+    assert res.status_code == 422
+    detail = res.json()["detail"]
+    assert "CSV" in detail and "field" in detail and str(limit) in detail
+    assert "line 3" in detail
+    assert csv.field_size_limit() == limit
+    embedder.embed.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "note",
+    ["short, quoted note", "a," + "b" * (csv.field_size_limit() - 2)],
+    ids=["ordinary", "at-limit"],
+)
+def test_csv_quoted_field_is_preserved(note):
+    data = f'id,note\n1,"{note}"\n'.encode()
+    elements = UniversalParser().parse(data, "notes.csv", detect_mime(data, "notes.csv"))
+    assert len(elements) == 1
+    assert elements[0].text == f"id | note\n--- | ---\n1 | {note}"
+
+
+def test_csv_extension_only_refines_generic_text(monkeypatch):
+    magic = MagicMock()
+    monkeypatch.setitem(sys.modules, "magic", magic)
+    magic.from_buffer.return_value = "text/plain"
+    assert detect_mime(b"a,b\n1,2\n", "notes.CSV") == "text/csv"
+    assert detect_mime(b"a,b\n1,2\n", "notes.txt") == "text/plain"
+    magic.from_buffer.return_value = "application/pdf"
+    assert detect_mime(b"%PDF-1.7", "notes.csv") == "application/pdf"
 
 
 def test_ingest_returns_503_when_the_embedder_is_unavailable(app_with_mocks):
