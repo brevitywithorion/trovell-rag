@@ -71,6 +71,7 @@ from typing import Any, Dict, List, Optional
 
 __all__ = [
     "DEFAULTS",
+    "SECRET_FIELDS",
     "Settings",
     "env_bool",
     "env_float",
@@ -82,6 +83,7 @@ __all__ = [
     "parse_env_text",
     "read_env_file",
     "redacted_settings",
+    "secret_keys",
 ]
 
 
@@ -614,23 +616,32 @@ def get_settings() -> Settings:
     )
 
 
+SECRET_FIELDS: Dict[str, str] = {
+    "api_key": "API_KEY",
+    "embed_api_key": "EMBED_API_KEY",
+    "cohere_api_key": "COHERE_API_KEY",
+    "pg_conn": "PG_CONN",
+}
+
+
 def redacted_settings(settings: Optional[Settings] = None) -> Dict[str, Any]:
     """Return the settings as a dict with secret values masked.
 
-    Used by ``trovell doctor`` and ``trovell configure --show`` so a
-    support transcript never contains a live token.
+    Used by ``trovell doctor`` so a support transcript never contains a
+    live token. Every credential in :data:`SECRET_FIELDS` is masked: a
+    secret that is set reads ``***set***``, one that is not set reads
+    empty.
     """
     current = settings or get_settings()
-    secret_fields = {"api_key", "cohere_api_key", "pg_conn"}
     out: Dict[str, Any] = {}
     for f in fields(current):
         value = getattr(current, f.name)
-        if f.name in secret_fields and value:
-            value = "***set***" if f.name != "pg_conn" else "***set***"
+        if f.name in SECRET_FIELDS and value:
+            value = "***set***"
         out[f.name] = value
     return out
 
 
 def secret_keys() -> List[str]:
     """Env var names whose values must never be printed."""
-    return ["API_KEY", "COHERE_API_KEY", "PG_CONN"]
+    return list(SECRET_FIELDS.values())
