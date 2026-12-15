@@ -14,16 +14,12 @@ Design notes
 ------------
 * `BM25Index` is per-corpus: build once with `add_doc` per chunk,
   call `search(query, top_k)` to get ranked (doc_id, score) pairs.
-* Tokenization: lowercase, split on Unicode word boundaries via
-  `re.findall(r"\w+", text, flags=re.UNICODE)`. Catches Latin, Arabic
-  and accented Latin.
-* **Han/CJK is NOT tokenized usefully.** `\w+` matches a run of Han
-  characters as a SINGLE token, so a Chinese or Japanese document is
-  one opaque token and cannot be matched by a query that does not
-  contain a byte-identical run. This is a property of the regex, not
-  a choice — see `contains_cjk`. The hybrid path therefore declines
-  to consult the sparse ranker for a query written in those scripts,
-  rather than fusing a signal that cannot see the corpus.
+* Tokenization: lowercase, emit each Han/Kana/Hangul word character as
+  one token, and keep other Unicode `\w+` runs intact. Punctuation is
+  excluded, including punctuation within the Kana Unicode range.
+* `contains_cjk` still detects Han/Kana/Hangul in queries. The hybrid
+  path uses that check to skip sparse ranking for such queries; this
+  gate is separate from BM25's ability to tokenize and search CJK text.
 * Score is Okapi BM25 with k1=1.5, b=0.75 (the textbook defaults
   used in rank_bm25). Not normalized to a 0..1 range; the fused
   ranker only cares about relative order (RRF operates on ranks).
@@ -47,7 +43,7 @@ Public API
   `(doc_id, score, meta)`; meta is the dict passed to `add_doc`
   (or `{}` if none).
 * `bm25.n_docs` — number of indexed documents.
-* `contains_cjk(text)` — does this text contain Han/Kana/Hangul?
+* `contains_cjk(text)` — does this text match the existing CJK query gate?
 """
 from __future__ import annotations
 
@@ -56,26 +52,20 @@ import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
-_TOKEN_RE = re.compile(r"\w+", flags=re.UNICODE)
-
-# Scripts whose words are not separated by spaces. The `\w+` tokenizer
-# below treats a whole run of Han characters as ONE token, which makes
-# the sparse ranker useless for those languages: a Chinese or Japanese
-# query is a single token that matches only a byte-identical run of
-# characters.
-#
-# The hybrid path checks this and declines to consult the sparse
-# ranker for such a query, rather than fusing a half-blind signal into
-# a good dense ranking. See `contains_cjk`.
-_CJK_RE = re.compile(
-    "["
-    "぀-ヿ"   # Hiragana + Katakana
-    "㐀-䶿"   # CJK Extension A
-    "一-鿿"   # CJK Unified Ideographs
-    "豈-﫿"   # CJK Compatibility Ideographs
-    "가-힯"   # Hangul syllables
-    "]"
+# Keep detection and tokenization in sync. The Kana range also contains
+# punctuation, so the token pattern checks \w before emitting a CJK token.
+_CJK_RANGES = (
+    r"\u3040-\u30ff"  # Hiragana + Katakana
+    r"\u3400-\u4dbf"  # CJK Extension A
+    r"\u4e00-\u9fff"  # CJK Unified Ideographs
+    r"\uf900-\ufaff"  # CJK Compatibility Ideographs
+    r"\uac00-\ud7af"  # Hangul syllables
 )
+# The old detector also matched U+A000-U+F8FF because its compatibility
+# range began at U+8C48. Retain that query-side behavior for the hybrid gate.
+_CJK_RE = re.compile(f"[{_CJK_RANGES}\uA000-\uF8FF]")
+# [^\W...] means a Unicode word character outside the CJK ranges.
+_TOKEN_RE = re.compile(rf"(?=\w)[{_CJK_RANGES}]|[^\W{_CJK_RANGES}]+", flags=re.UNICODE)
 
 # Okapi BM25 defaults — same as the original BM25L paper and the
 # rank_bm25 default. Holding these pinned so an experiment can
@@ -85,13 +75,12 @@ _B = 0.75
 
 
 def tokenize(text: str) -> List[str]:
-    """Lowercase + Unicode word-boundary tokenization.
+    r"""Lowercase and tokenize Unicode words, splitting CJK characters.
 
-    Han/CJK characters are individually split (each is its own
-    `\\w+` token). The tokenization is intentionally simple —
-    sophistication (jieba, MeCab, ICU) would change the sparse
-    signal in ways orthogonal to the hybrid-retrieval experiment
-    being tested here.
+    Each Han/Kana/Hangul character matched by `\w` is a separate token;
+    other Unicode `\w+` runs stay whole. Non-word punctuation is dropped.
+    No stemming, stopword removal, or language-specific segmentation is
+    applied.
     """
     if not text:
         return []
@@ -99,18 +88,17 @@ def tokenize(text: str) -> List[str]:
 
 
 def contains_cjk(text: str) -> bool:
-    """Does this text contain Han / Kana / Hangul characters?
+    """Does this text match the existing CJK query-side detector?
 
-    The sparse ranker's tokenizer cannot segment those scripts (see
-    `_CJK_RE`), so a query written in them is one opaque token that
-    matches almost nothing. Consulting the sparse ranker for such a
-    query adds noise to the fusion rather than signal, so the hybrid
-    path declines to consult it.
+    The hybrid path uses this check to skip sparse ranking for CJK
+    queries. The tokenizer itself can segment these scripts, but this
+    existing query-side gate remains separate from BM25 search. Its
+    historical range also includes some non-CJK characters and Kana
+    punctuation; that detection behavior is retained.
 
     This is a *query-side* check on purpose. A corpus may legitimately
-    mix scripts — an English report quoting a Japanese term — and
-    refusing to consult the sparse ranker for the whole corpus would
-    cost recall for every query. The query is what decides.
+    mix scripts, and the query is what decides whether the hybrid path
+    consults the sparse ranker.
     """
     if not text:
         return False
