@@ -117,6 +117,11 @@ before you commit it to the corpus.
 If the parser cannot open a corrupt DOCX, PPTX or XLSX file, a single-file
 `POST /ingest` returns `422` and names the unreadable file.
 
+Files with a `.csv` extension use the CSV parser even if libmagic reports
+`text/plain`. For a field that exceeds Python's `csv.field_size_limit()` (131,072
+characters by default), the same endpoint returns `422` with the line
+number and the limit. Shorten or split that field before retrying.
+
 ### `POST /search`
 
 ```bash
