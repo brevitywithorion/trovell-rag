@@ -967,13 +967,23 @@ class PgVectorAdapter:
 
     @retry(wait=wait_exponential(multiplier=1, min=2, max=10), stop=stop_after_attempt(3))
     def upsert(self, chunks: List[ChunkRecord], batch_size: int = 100) -> None:
+        """Write the chunks, one batched statement per `batch_size` rows.
+
+        The rows go in with `executemany`, so a 10k-chunk document is
+        100 round trips instead of 10k — one per chunk, all inside the
+        single transaction the connection context manager opens.
+        """
         with self.pool.connection() as conn:
             _register_vector_fn()(conn)
             with conn.cursor() as cur:
-                for chunk in chunks:
-                    cur.execute(
+                for i in range(0, len(chunks), batch_size):
+                    batch = chunks[i:i+batch_size]
+                    cur.executemany(
                         "INSERT INTO chunks (chunk_id, doc_id, ingest_run_id, embedding, payload) VALUES (%s, %s, %s, %s, %s) ON CONFLICT (chunk_id) DO UPDATE SET embedding = EXCLUDED.embedding, payload = EXCLUDED.payload;",
-                        (chunk.chunk_id, chunk.doc_id, chunk.ingest_run_id, chunk.embedding, chunk.model_dump_json(exclude={"embedding"}))
+                        [
+                            (c.chunk_id, c.doc_id, c.ingest_run_id, c.embedding, c.model_dump_json(exclude={"embedding"}))
+                            for c in batch
+                        ],
                     )
 
     @retry(wait=wait_exponential(multiplier=1, min=2, max=10), stop=stop_after_attempt(3))
@@ -1015,19 +1025,23 @@ class PgVectorAdapter:
                     (doc_id, current_run_id),
                 )
                 with conn.cursor() as cur:
-                    for chunk in chunks:
-                        cur.execute(
+                    for i in range(0, len(chunks), batch_size):
+                        batch = chunks[i:i+batch_size]
+                        cur.executemany(
                             "INSERT INTO chunks (chunk_id, doc_id, ingest_run_id, embedding, payload) "
                             "VALUES (%s, %s, %s, %s, %s) "
                             "ON CONFLICT (chunk_id) DO UPDATE SET "
                             "embedding = EXCLUDED.embedding, payload = EXCLUDED.payload;",
-                            (
-                                chunk.chunk_id,
-                                chunk.doc_id,
-                                chunk.ingest_run_id,
-                                chunk.embedding,
-                                chunk.model_dump_json(exclude={"embedding"}),
-                            ),
+                            [
+                                (
+                                    chunk.chunk_id,
+                                    chunk.doc_id,
+                                    chunk.ingest_run_id,
+                                    chunk.embedding,
+                                    chunk.model_dump_json(exclude={"embedding"}),
+                                )
+                                for chunk in batch
+                            ],
                         )
 
     def count_chunks(self) -> int:
