@@ -599,17 +599,23 @@ class QdrantAdapter:
     ) -> None:
         """Write this version of the document, removing the previous one.
 
-        Delete first, then write. The order matters: Qdrant has no
+        Write first, then delete. The order matters: Qdrant has no
         transaction across two calls, and the two orders fail
-        differently. Writing first and deleting after leaves two
-        versions of the document if the process dies in between — the
-        corpus fills with near-duplicates and every search returns
-        both. Deleting first leaves the document *absent* if it dies,
-        which a re-ingest fixes. Absence is recoverable; duplication
-        is not.
+        differently. Deleting first leaves the document *absent* if
+        the upsert dies half way through — the store holds the first
+        batches of the new version and nothing else, and the previous
+        version is already gone. Writing first leaves the *old*
+        document in place if the upsert fails, which is the state a
+        re-ingest can recover from.
+
+        The duplicate window that opens in the other direction is
+        bounded: the chunk ids are deterministic, so the points the
+        new version shares with the old one are overwritten in place
+        rather than doubled, and only the points the new version
+        dropped are briefly present twice — until the delete runs.
         """
-        self.delete_stale_chunks(doc_id, current_run_id)
         self.upsert(chunks, batch_size=batch_size)
+        self.delete_stale_chunks(doc_id, current_run_id)
 
     def count_chunks(self) -> int:
         """How many chunks the store holds."""
