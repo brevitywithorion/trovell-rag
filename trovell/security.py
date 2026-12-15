@@ -33,6 +33,9 @@ from trovell.config import env_bool, env_int, env_str
 log = logging.getLogger("ingest.security")
 
 
+_HTTP_413 = getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413)
+
+
 # Live accessors. Each call re-reads the environment, so a value that
 # changes after import is picked up without a restart.
 
@@ -115,7 +118,7 @@ def check_content_length(
                 f"(got Content-Length={length})"
             )
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=_HTTP_413,
             detail=detail,
         )
 
@@ -126,7 +129,7 @@ def check_payload_size(actual_size: int) -> None:
     limit = max_upload_bytes()
     if actual_size > limit:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=_HTTP_413,
             detail=f"upload exceeds MAX_UPLOAD_BYTES={limit}",
         )
 

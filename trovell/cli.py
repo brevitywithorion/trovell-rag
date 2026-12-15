@@ -41,9 +41,12 @@ import typer
 from trovell import __version__
 from trovell.config import (
     DEFAULTS,
+    SECRET_FIELDS,
     env_path,
+    get_settings,
     load_env_file,
     read_env_file,
+    redacted_settings,
 )
 
 app = typer.Typer(
@@ -904,9 +907,19 @@ def doctor(
     table.add_row("vector db", effective.get("VECTOR_DB", "?"))
     table.add_row("embedder", effective.get("EMBED_BASE_URL", "?"))
     table.add_row("model", effective.get("EMBED_MODEL", "?"))
-    api_key_state = "set" if effective.get("API_KEY") else "[warn]not set[/]"
-    table.add_row("api key", api_key_state)
     console.print(Panel(table, title="[bold accent]trovell doctor[/]", border_style="accent"))
+
+    # Secrets: show that they are set, never what they are. The mask
+    # lives in one place (`redacted_settings`), so no caller can leak a
+    # token by reimplementing it.
+    redacted = redacted_settings(get_settings())
+    secrets = Table(show_header=False, box=None, pad_edge=False)
+    secrets.add_column("k", style="key", no_wrap=True)
+    secrets.add_column("v")
+    for field, env_key in SECRET_FIELDS.items():
+        value = redacted.get(field, "")
+        secrets.add_row(env_key.lower(), value if value else "[warn]not set[/]")
+    console.print(Panel(secrets, title="[bold accent]secrets[/]", border_style="accent"))
 
     if problems:
         _err_console().print("[bad]Configuration problems:[/]")

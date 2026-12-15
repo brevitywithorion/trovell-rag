@@ -148,6 +148,9 @@ logs/
 /w2_dense_dump.py
 /w2_step4_validate.py
 
+/temp/
+/eval_test/
+
 # ---------- Reference material (kept on disk, not in the repo) ----------
 #
 # The library repository ships the package, its tests and its docs.
