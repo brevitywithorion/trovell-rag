@@ -599,17 +599,23 @@ class QdrantAdapter:
     ) -> None:
         """Write this version of the document, removing the previous one.
 
-        Delete first, then write. The order matters: Qdrant has no
+        Write first, then delete. The order matters: Qdrant has no
         transaction across two calls, and the two orders fail
-        differently. Writing first and deleting after leaves two
-        versions of the document if the process dies in between — the
-        corpus fills with near-duplicates and every search returns
-        both. Deleting first leaves the document *absent* if it dies,
-        which a re-ingest fixes. Absence is recoverable; duplication
-        is not.
+        differently. Deleting first leaves the document *absent* if
+        the upsert dies half way through — the store holds the first
+        batches of the new version and nothing else, and the previous
+        version is already gone. Writing first leaves the *old*
+        document in place if the upsert fails, which is the state a
+        re-ingest can recover from.
+
+        The duplicate window that opens in the other direction is
+        bounded: the chunk ids are deterministic, so the points the
+        new version shares with the old one are overwritten in place
+        rather than doubled, and only the points the new version
+        dropped are briefly present twice — until the delete runs.
         """
-        self.delete_stale_chunks(doc_id, current_run_id)
         self.upsert(chunks, batch_size=batch_size)
+        self.delete_stale_chunks(doc_id, current_run_id)
 
     def count_chunks(self) -> int:
         """How many chunks the store holds."""
@@ -961,19 +967,41 @@ class PgVectorAdapter:
 
     @retry(wait=wait_exponential(multiplier=1, min=2, max=10), stop=stop_after_attempt(3))
     def upsert(self, chunks: List[ChunkRecord], batch_size: int = 100) -> None:
+        """Write the chunks, one batched statement per `batch_size` rows.
+
+        The rows go in with `executemany`, so a 10k-chunk document is
+        100 round trips instead of 10k — one per chunk, all inside the
+        single transaction the connection context manager opens.
+        """
         with self.pool.connection() as conn:
             _register_vector_fn()(conn)
             with conn.cursor() as cur:
-                for chunk in chunks:
-                    cur.execute(
+                for i in range(0, len(chunks), batch_size):
+                    batch = chunks[i:i+batch_size]
+                    cur.executemany(
                         "INSERT INTO chunks (chunk_id, doc_id, ingest_run_id, embedding, payload) VALUES (%s, %s, %s, %s, %s) ON CONFLICT (chunk_id) DO UPDATE SET embedding = EXCLUDED.embedding, payload = EXCLUDED.payload;",
-                        (chunk.chunk_id, chunk.doc_id, chunk.ingest_run_id, chunk.embedding, chunk.model_dump_json(exclude={"embedding"}))
+                        [
+                            (c.chunk_id, c.doc_id, c.ingest_run_id, c.embedding, c.model_dump_json(exclude={"embedding"}))
+                            for c in batch
+                        ],
                     )
 
     @retry(wait=wait_exponential(multiplier=1, min=2, max=10), stop=stop_after_attempt(3))
     def delete_stale_chunks(self, doc_id: str, current_run_id: str) -> None:
+        """Drop this document's rows that are not from the current run.
+
+        A row whose `ingest_run_id` is NULL counts as stale: in SQL,
+        `NULL != 'run-2'` is NULL and not true, so the plain
+        inequality would keep the row for ever. The Qdrant adapter
+        deletes the same rows — a point with no run id does not match
+        the `must_not` condition, so it is selected for deletion.
+        """
         with self.pool.connection() as conn:
-            conn.execute("DELETE FROM chunks WHERE doc_id = %s AND ingest_run_id != %s", (doc_id, current_run_id))
+            conn.execute(
+                "DELETE FROM chunks WHERE doc_id = %s "
+                "AND (ingest_run_id IS NULL OR ingest_run_id != %s)",
+                (doc_id, current_run_id),
+            )
 
     def replace_chunks(
         self,
@@ -992,23 +1020,28 @@ class PgVectorAdapter:
             _register_vector_fn()(conn)
             with conn.transaction():
                 conn.execute(
-                    "DELETE FROM chunks WHERE doc_id = %s AND ingest_run_id != %s",
+                    "DELETE FROM chunks WHERE doc_id = %s "
+                    "AND (ingest_run_id IS NULL OR ingest_run_id != %s)",
                     (doc_id, current_run_id),
                 )
                 with conn.cursor() as cur:
-                    for chunk in chunks:
-                        cur.execute(
+                    for i in range(0, len(chunks), batch_size):
+                        batch = chunks[i:i+batch_size]
+                        cur.executemany(
                             "INSERT INTO chunks (chunk_id, doc_id, ingest_run_id, embedding, payload) "
                             "VALUES (%s, %s, %s, %s, %s) "
                             "ON CONFLICT (chunk_id) DO UPDATE SET "
                             "embedding = EXCLUDED.embedding, payload = EXCLUDED.payload;",
-                            (
-                                chunk.chunk_id,
-                                chunk.doc_id,
-                                chunk.ingest_run_id,
-                                chunk.embedding,
-                                chunk.model_dump_json(exclude={"embedding"}),
-                            ),
+                            [
+                                (
+                                    chunk.chunk_id,
+                                    chunk.doc_id,
+                                    chunk.ingest_run_id,
+                                    chunk.embedding,
+                                    chunk.model_dump_json(exclude={"embedding"}),
+                                )
+                                for chunk in batch
+                            ],
                         )
 
     def count_chunks(self) -> int:

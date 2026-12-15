@@ -30,6 +30,31 @@ doc_id" or "failures in the last 24h", graduate this to Postgres and
 add an index; don't try to scale SQLite beyond what its single-writer
 model supports.
 
+Status transitions
+-----------------
+A job's status is a small state machine, and the legal moves are
+written down in exactly one place — ``ALLOWED_TRANSITIONS``:
+
+    pending  -> running
+    running  -> pending | running | complete | failed
+    complete -> (terminal)
+    failed   -> (terminal)
+
+``running -> running`` is legal: the worker claims a job (which
+writes ``running``) and the ingest then re-asserts the same status.
+``running -> pending`` is legal: a stale claim is released back to the
+queue. A status may always be written to itself — that is not a
+transition, it is a second write of the same state.
+
+``complete`` and ``failed`` are terminal. Nothing moves a finished
+job back into the queue, so a completed job cannot go back to
+``running`` and a failed one cannot be picked up again.
+
+``JobStore.update`` enforces this: an illegal transition raises
+``ValueError`` and nothing is written. Before this was enforced, any
+status could be written to any job, and a bug in one caller could
+silently resurrect a finished job.
+
 Concurrency
 -----------
 SQLite allows exactly one writer at a time. ``claim_next`` therefore
@@ -60,6 +85,23 @@ STATUS_PENDING = "pending"
 STATUS_RUNNING = "running"
 STATUS_COMPLETE = "complete"
 STATUS_FAILED = "failed"
+
+
+#: The legal status transitions, in one place. The module docstring
+#: describes the same machine in prose; this is the copy the code
+#: enforces, so the two cannot drift apart silently.
+#:
+#: A status may always be written to itself (that is not a
+#: transition), so the sets below list only the moves that *change*
+#: the status.
+ALLOWED_TRANSITIONS: Dict[str, frozenset] = {
+    STATUS_PENDING: frozenset({STATUS_RUNNING}),
+    STATUS_RUNNING: frozenset({
+        STATUS_PENDING, STATUS_RUNNING, STATUS_COMPLETE, STATUS_FAILED,
+    }),
+    STATUS_COMPLETE: frozenset(),
+    STATUS_FAILED: frozenset(),
+}
 
 
 #: The columns `JobStore.update` may write. The names are
@@ -324,6 +366,12 @@ class JobStore:
         set_clause = ", ".join(f"{k} = ?" for k in encoded)
         params = list(encoded.values()) + [time.time(), job_id]
         with self._lock:
+            # A status change is a transition in the job state machine,
+            # and only some transitions are legal. The check runs under
+            # the same lock as the write, so the status it reads is the
+            # status the write sees.
+            if "status" in fields:
+                self._check_transition(job_id, fields["status"])
             self._conn.execute(
                 f"UPDATE jobs SET {set_clause}, updated_at = ? WHERE job_id = ?",
                 params,
@@ -337,6 +385,35 @@ class JobStore:
                 self._conn.execute(
                     "UPDATE jobs SET payload = NULL WHERE job_id = ?", (job_id,)
                 )
+
+    def _check_transition(self, job_id: str, new_status: Any) -> None:
+        """Reject a status change the state machine does not allow.
+
+        Raises ``ValueError`` and writes nothing. A job that does not
+        exist is not a transition: the write it belongs to is a no-op
+        either way, so there is nothing to validate.
+        """
+        row = self._conn.execute(
+            "SELECT status FROM jobs WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        if row is None:
+            return
+        current = row["status"]
+        if new_status == current:
+            # Not a transition — the same status written twice.
+            return
+        if new_status not in ALLOWED_TRANSITIONS:
+            raise ValueError(
+                f"unknown job status {new_status!r} for job {job_id}; "
+                f"known statuses: {sorted(ALLOWED_TRANSITIONS)}"
+            )
+        allowed = ALLOWED_TRANSITIONS.get(current, frozenset())
+        if new_status not in allowed:
+            raise ValueError(
+                f"illegal job status transition {current!r} -> {new_status!r} "
+                f"for job {job_id}; allowed from {current!r}: "
+                f"{sorted(allowed) or 'none (terminal)'}"
+            )
 
     def get(self, job_id: str) -> Optional[dict]:
         with self._lock:

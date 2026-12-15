@@ -372,6 +372,7 @@ def test_a_finished_job_drops_its_payload(tmp_path):
     row = store._conn.execute("SELECT payload FROM jobs WHERE job_id = 'j1'").fetchone()
     assert row["payload"], "the payload is there while the job is pending"
 
+    store.update("j1", status="running")
     store.update("j1", status="complete", chunks_written=3)
     row = store._conn.execute("SELECT payload FROM jobs WHERE job_id = 'j1'").fetchone()
     assert row["payload"] is None, "a finished job kept the document"
@@ -382,6 +383,7 @@ def test_old_finished_jobs_are_purged(tmp_path):
 
     store = JobStore(db_path=str(tmp_path / "jobs.db"))
     store.create("j1", "doc-1")
+    store.update("j1", status="running")
     store.update("j1", status="complete")
     store._conn.execute("UPDATE jobs SET updated_at = 0 WHERE job_id = 'j1'")
     store._conn.commit()

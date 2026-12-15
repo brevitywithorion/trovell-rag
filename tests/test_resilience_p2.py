@@ -119,6 +119,7 @@ def test_an_unknown_job_column_is_refused(tmp_path):
 def test_a_known_job_column_is_written(tmp_path):
     store = JobStore(db_path=str(tmp_path / "jobs.db"))
     store.create("j1", "doc-1")
+    store.update("j1", status="running")
     store.update("j1", status="complete", chunks_written=7)
     row = store.get("j1")
     assert row["status"] == "complete"

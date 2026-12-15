@@ -596,9 +596,11 @@ class TestPgVectorUpsertPersistsV1Metadata:
         adapter, _pool, _conn, cursor = _make_pg_adapter()
         adapter.upsert([rec])
 
-        # The cursor.execute call is parameterized with
+        # The rows are sent with executemany — one statement per
+        # batch, not per chunk. Each row is parameterized with
         # (chunk_id, doc_id, ingest_run_id, embedding, payload).
-        params = cursor.execute.call_args.args[1] if len(cursor.execute.call_args.args) > 1 else cursor.execute.call_args.kwargs.get("params", ())
+        rows = cursor.executemany.call_args.args[1]
+        params = rows[0]
         # 5th positional arg is payload.
         # First verify the payload arg (5th in positional).
         # `params` is a tuple; payload is the last element.
