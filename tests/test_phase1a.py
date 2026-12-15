@@ -171,6 +171,7 @@ def test_job_store_persists_across_reload(tmp_path):
     db_path = str(tmp_path / "jobs.db")
     store = JobStore(db_path=db_path)
     store.create("job-2", "doc-2")
+    store.update("job-2", status="running")
     store.update("job-2", status="complete", chunks_written=42)
     del store
 
