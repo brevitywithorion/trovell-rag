@@ -60,8 +60,8 @@ time over the corpus; memory is the peak RSS of the parsing process.
 | system | R@5 | R@10 | MRR | parse time | peak RSS | chunks |
 |---|---|---|---|---|---|---|
 | **trovell** | **0.762** | **0.821** | **0.598** | 69 s | **989 MB** | 1,102 |
-| docling | 0.691 | 0.729 | 0.543 | 468 s | 3,099 MB | 1,811 |
-| unstructured | 0.621 | 0.684 | 0.486 | 169 s | 854 MB | 2,617 |
+| docling | 0.691 | 0.729 | 0.543 | 468 s | 3099 MB | 1,811 |
+| unstructured | 0.621 | 0.684 | 0.486 | 170 s | 854 MB | 2,617 |
 
 95% intervals, bootstrapped by document:
 

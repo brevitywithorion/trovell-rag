@@ -340,8 +340,8 @@ On the 23 documents that carry a question set:
 | system | R@5 | R@10 | MRR | parse time | peak RSS |
 |---|---|---|---|---|---|
 | **trovell** | **0.762** | **0.821** | **0.598** | 69 s | **989 MB** |
-| docling | 0.691 | 0.729 | 0.543 | 468 s | 3,099 MB |
-| unstructured | 0.621 | 0.684 | 0.486 | 169 s | 854 MB |
+| docling | 0.691 | 0.729 | 0.543 | 468 s | 3099 MB |
+| unstructured | 0.621 | 0.684 | 0.486 | 170 s | 854 MB |
 
 *pdfplumber · balanced chunking · bge-large · dense retrieval
 fused with BM25 (RRF) · reranker off · 23 documents · 700 questions.*

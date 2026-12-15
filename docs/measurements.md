@@ -80,8 +80,8 @@ model:
 | system | R@5 | 95% CI | parse | peak RSS |
 |---|---|---|---|---|
 | trovell | 0.762 | 0.675 – 0.843 | 69 s | 989 MB |
-| docling | 0.691 | 0.566 – 0.804 | 468 s | 3,099 MB |
-| unstructured | 0.621 | 0.502 – 0.733 | 169 s | 854 MB |
+| docling | 0.691 | 0.566 – 0.804 | 468 s | 3099 MB |
+| unstructured | 0.621 | 0.502 – 0.733 | 170 s | 854 MB |
 
 **What the peak RSS is.** The peak resident set of each system's own
 parsing process, over the 23 documents of the benchmark corpus — the
