@@ -346,6 +346,10 @@ On the 23 documents that carry a question set:
 *pdfplumber · balanced chunking · bge-large · dense retrieval
 fused with BM25 (RRF) · reranker off · 23 documents · 700 questions.*
 
+*Peak RSS is the peak resident set of each system's own parsing process
+over that corpus — the memory one process held at its highest. The
+embedder ran in a separate process and is in none of these numbers.*
+
 The difference against Docling is inside the confidence interval; the
 separation is in cost — trovell parses the corpus in a tenth of the time
 and under a third of the memory.

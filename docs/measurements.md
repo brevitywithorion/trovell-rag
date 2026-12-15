@@ -39,6 +39,13 @@ only* is what the vector store and the ranking cost. *End to end* is
 what a user waits for, and it includes the round trip to the embedding
 endpoint — which is in Ollama's process, not ours.
 
+**What the 425 MB peak is.** The peak resident set of the ingest
+process itself, measured over those 19 documents. It is not a
+comparison against Docling and Unstructured — those are measured on the
+23-document benchmark corpus, in their own parsing processes, and their
+numbers are in the table below. The two are not comparable: different
+corpora, different processes, different jobs.
+
 **Resident** is measured in a process that never ingested anything: a
 server that has just read a corpus holds that corpus in memory, and
 that is not the number a deployed server runs at. The same process
@@ -57,9 +64,16 @@ model:
 
 | system | R@5 | 95% CI | parse | peak RSS |
 |---|---|---|---|---|
-| trovell | 0.700 | 0.594 – 0.799 | 88 s | 1016 MB |
-| docling | 0.686 | 0.565 – 0.798 | 554 s | 3482 MB |
-| unstructured | 0.614 | 0.497 – 0.725 | 195 s | 855 MB |
+| trovell | 0.762 | 0.675 – 0.843 | 57 s | 976 MB |
+| docling | 0.688 | 0.565 – 0.798 | 554 s | 3482 MB |
+| unstructured | 0.622 | 0.503 – 0.739 | 195 s | 855 MB |
+
+**What the peak RSS is.** The peak resident set of each system's own
+parsing process, over the 23 documents of the benchmark corpus — the
+memory one process held at its highest. The embedder ran in a separate
+process and is in none of these numbers. These are the numbers the
+website's benchmark table quotes, and they are the ones in
+`docs/benchmark/headline.json`.
 
 Retrieval accuracy is on par with Docling: the difference is inside the
 noise band at this corpus size, and the report prints the interval
