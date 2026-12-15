@@ -112,3 +112,12 @@ the confidence interval at R@5, and outside it at R@10.
   tag decides the pgvector version and the PostgreSQL major version.
   Coming from the old image is a PostgreSQL 15 → 16 bump: remove the
   `pg-data` volume and re-ingest.
+
+- The container image sets the environment variables the product
+  actually reads. It set `OLLAMA_BASE_URL`, which nothing reads (the
+  product reads `EMBED_BASE_URL`), so the image's embedding endpoint
+  was inert; and it set `QDRANT_HOST=qdrant` without `VECTOR_DB`, so a
+  plain `docker run` used SQLite while carrying a hostname for a
+  service that is not there. The image now sets `EMBED_BASE_URL` and
+  leaves the vector store to the deployment, which selects it (and the
+  host it is at) together in `.env.docker`.
