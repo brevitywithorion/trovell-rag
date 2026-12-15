@@ -460,11 +460,18 @@ class SqliteAdapter:
         )
 
     def delete_stale_chunks(self, doc_id: str, current_run_id: str) -> None:
-        """Drop this document's chunks that are not from the current run."""
+        """Drop this document's chunks that are not from the current run.
+
+        A chunk whose `ingest_run_id` is NULL counts as stale. In SQL,
+        `NULL != 'run-2'` is NULL, not true, so a row with no run id
+        would never be deleted by the plain inequality — it would
+        survive every re-ingest and stay in the corpus for ever.
+        """
         conn = self._connect()
         with self._lock:
             conn.execute(
-                "DELETE FROM chunks WHERE doc_id = ? AND ingest_run_id != ?",
+                "DELETE FROM chunks WHERE doc_id = ? "
+                "AND (ingest_run_id IS NULL OR ingest_run_id != ?)",
                 (doc_id, current_run_id),
             )
             self._bump_corpus_version(conn)
@@ -501,7 +508,8 @@ class SqliteAdapter:
             self._corpus_cache = None
             try:
                 conn.execute(
-                    "DELETE FROM chunks WHERE doc_id = ? AND ingest_run_id != ?",
+                    "DELETE FROM chunks WHERE doc_id = ? "
+                    "AND (ingest_run_id IS NULL OR ingest_run_id != ?)",
                     (doc_id, current_run_id),
                 )
                 if rows:

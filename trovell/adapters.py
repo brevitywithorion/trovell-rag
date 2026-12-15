@@ -978,8 +978,20 @@ class PgVectorAdapter:
 
     @retry(wait=wait_exponential(multiplier=1, min=2, max=10), stop=stop_after_attempt(3))
     def delete_stale_chunks(self, doc_id: str, current_run_id: str) -> None:
+        """Drop this document's rows that are not from the current run.
+
+        A row whose `ingest_run_id` is NULL counts as stale: in SQL,
+        `NULL != 'run-2'` is NULL and not true, so the plain
+        inequality would keep the row for ever. The Qdrant adapter
+        deletes the same rows — a point with no run id does not match
+        the `must_not` condition, so it is selected for deletion.
+        """
         with self.pool.connection() as conn:
-            conn.execute("DELETE FROM chunks WHERE doc_id = %s AND ingest_run_id != %s", (doc_id, current_run_id))
+            conn.execute(
+                "DELETE FROM chunks WHERE doc_id = %s "
+                "AND (ingest_run_id IS NULL OR ingest_run_id != %s)",
+                (doc_id, current_run_id),
+            )
 
     def replace_chunks(
         self,
@@ -998,7 +1010,8 @@ class PgVectorAdapter:
             _register_vector_fn()(conn)
             with conn.transaction():
                 conn.execute(
-                    "DELETE FROM chunks WHERE doc_id = %s AND ingest_run_id != %s",
+                    "DELETE FROM chunks WHERE doc_id = %s "
+                    "AND (ingest_run_id IS NULL OR ingest_run_id != %s)",
                     (doc_id, current_run_id),
                 )
                 with conn.cursor() as cur:
