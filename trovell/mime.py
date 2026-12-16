@@ -163,6 +163,10 @@ def detect_mime(file_bytes: bytes, filename: str = "") -> str:
         # Be defensive: still try the extension path before giving up.
         detected = "application/octet-stream"
 
+    # libmagic often reports CSV as plain text, bypassing CSV field validation.
+    if detected == "text/plain" and mime_from_extension(filename) == "text/csv":
+        return "text/csv"
+
     # When libmagic returns the catch-all 'octet-stream' we can't trust
     # it — it usually means libmagic didn't recognize the format. The
     # extension table is more reliable for our supported set since the

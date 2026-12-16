@@ -2614,7 +2614,16 @@ class UniversalParser:
         import csv as _csv
         import io as _io
         reader = _csv.reader(_io.StringIO(text))
-        rows = [r for r in reader if any(c.strip() for c in r)]
+        try:
+            rows = [r for r in reader if any(c.strip() for c in r)]
+        except _csv.Error as exc:
+            # The field limit is shared by all requests in this process.
+            if "field larger than field limit" in str(exc):
+                raise ValueError(
+                    f"CSV field near line {reader.line_num} exceeds the limit of "
+                    f"{_csv.field_size_limit()} characters. Shorten or split the field."
+                ) from exc
+            raise ValueError(f"Cannot read CSV near line {reader.line_num}: {exc}") from exc
         if not rows:
             return []
         header = [c.strip() for c in rows[0]]
