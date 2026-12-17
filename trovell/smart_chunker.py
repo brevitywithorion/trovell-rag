@@ -710,8 +710,8 @@ def chunk_elements(elements: list[ParsedElement], doc_id: str, file_name: str,
                      doc_id, file_name, chunks)
         run_buffer = []
 
-    def _prev_chunk_is_atomic_on_same_page(page: int) -> bool:
-        return (bool(chunks) and chunks[-1].element_type in ATOMIC_TYPES
+    def _prev_chunk_is_atomic_on_same_page(page: Optional[int]) -> bool:
+        return (page is not None and bool(chunks) and chunks[-1].element_type in ATOMIC_TYPES
                 and chunks[-1].source.page_number == page)
 
     def _next_is_atomic_on_same_page(idx: int) -> bool:

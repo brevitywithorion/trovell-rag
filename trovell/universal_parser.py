@@ -1492,7 +1492,7 @@ class UniversalParser:
         # Group by page to know the page-height for each element.
         page_rects: dict[int, Optional[tuple]] = {}
         for el in elements:
-            if el.bbox and el.page not in page_rects:
+            if el.bbox and el.page is not None and el.page not in page_rects:
                 page_rects[el.page] = el.bbox  # not quite a page rect but works as a height proxy
         # Without per-page rects we'd need to track page heights through
         # _parse_pdf_page. Heuristic fallback: standard A4 / Letter
