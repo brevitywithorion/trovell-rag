@@ -128,11 +128,20 @@ ElementType = str  # "heading" | "paragraph" | "list_item" | "table" | "code" | 
 class ParsedElement:
     type: ElementType
     text: str
-    page: int
+    #: The page this element is on — only set when the format itself
+    #: knows where its page boundaries are (PDF pages, DOCX page
+    #: breaks, PPTX slides, EPUB chapters). `None` for every format
+    #: with no page concept: a heading count is a section number, not
+    #: a page number, and saying otherwise fabricates a citation.
+    page: Optional[int] = None
     bbox: Optional[tuple] = None
     heading_level: Optional[int] = None                      # only set for type == "heading"
     section_path: list[str] = field(default_factory=list)    # ancestor headings at emission time
     skipped_reason: Optional[str] = None
+    #: This element's section — the heading group it sits under,
+    #: numbered from 1 in document order. The structural index a
+    #: page-less format can honestly offer.
+    section_index: Optional[int] = None
 
 
 class VisionCaptionAdapter(Protocol):
@@ -387,16 +396,14 @@ class UniversalParser:
             ocr_adapter: optional OCR adapter (used only when no vision adapter).
             max_vision_calls_per_doc: cap on vision model calls per doc (None=unlimited).
             vision_concurrency: thread pool size for vision calls.
-            docx_page_by_heading: when True, DOCX page numbers are derived
-                from Heading 1 boundaries only (`bump_levels=(1,)`). The
-                default (False) uses Heading 1 + Heading 2
+            docx_page_by_heading: when True, a DOCX's sections are
+                numbered from Heading 1 boundaries only (`bump_levels=(1,)`).
+                The default (False) uses Heading 1 + Heading 2
                 (`bump_levels=(1, 2)`) — closer to ODT's existing
-                behaviour but inflates page counts on docs where Heading
-                2 paragraphs are sub-section labels rather than page
-                boundaries. Set to True for benchmark fixtures / corpuses
-                where ground-truth page numbers are anchored to Heading 1
-                only (e.g., 10_gov_docx: "Pages derive from Heading 1
-                boundaries: 1=Title+Exec Summary, 3=Background, …").
+                behaviour but splits on sub-section labels as well as
+                top-level sections. This numbers `section_index`; it
+                does not touch `page`, which carries the number of
+                `<w:br w:type="page"/>` page breaks in the file.
                 19-fixture opt-in; the harness sets this to True via the
                 fixture's own decision.
         """
@@ -1240,64 +1247,56 @@ class UniversalParser:
             el.section_path = [txt for _, txt in stack]
         return elements
 
-    def _renumber_pages_by_headings(
+    def _assign_section_indices(
         self,
         elements: list[ParsedElement],
         *,
         bump_levels: tuple[int, ...] = (1, 2),
     ) -> list[ParsedElement]:
-        """Reassign element.page based on top-level heading positions.
+        """Number the document's sections by heading position.
 
-        Non-PDF formats (HTML/DOCX/ODT/MD) all start with page=1 because
-        their input doesn't carry a native page concept — but every
-        retrieval ground truth references content by "page number," and
-        human-authored page labels map to the document's structural
-        sections, not physical page breaks. So we walk the element list
-        and treat each heading at level in `bump_levels` (default H1+H2)
-        as a page boundary, with the *previous* heading's page number
-        preserved for everything until the next bump.
+        A heading marks a *section*, not a page. A document with ten
+        headings has ten sections; it does not have ten pages. So the
+        counter goes into `section_index`, and `page` is left alone:
+        whatever the format itself knew about pages (PDF page numbers,
+        DOCX `<w:br w:type="page"/>` breaks, PPTX slides, EPUB
+        chapters) is the only thing that ends up in `page`.
 
-        Concrete rules (per `_renumber_pages_by_headings` defaults):
+        This used to write the heading count into `page`. A three-page
+        document with ten headings reported "page 11", which was a
+        heading count wearing a page label: wrong for a citation, and
+        it also drove `MAX_PAGES_PER_DOCUMENT`, so a five-page DOCX
+        with 10 001 headings was refused as a 10 001-page document.
+
+        Concrete rules (the section boundaries are the same ones the
+        old page numbering produced):
 
           - The first qualifying heading (and everything before it) is
-            page 1 — that's the document's title page / cover, matching
-            how ground-truth queries reference page 1.
-          - The Nth qualifying heading starts page N+1. Subordinates
-            (paragraphs, lists, tables, lower-level headings) keep that
-            page until the next bump.
-          - Elements that already carry a meaningful page (PDF/EPUB with
-            real page numbers, DOCX with `<w:br w:type="page"/>` counts)
-            are NOT passed through this helper — those parsers keep
-            their native numbering.
-
-        Effect on retrieval: page-anchored recall@k jumps from ~0 to
-        meaningful on the non-PDF fixtures (07_wikipedia_html,
-        10_gov_docx, 12_libreoffice_odt, 14_cjk_wikipedia, ...) that
-        have ground-truth pages indexed to section boundaries. Before
-        this pass, every element was page=1 and `expected_in_corpus`
-        failed on every relevant page that wasn't 1 — that single bug
-        capped the 19-fixture R@5 at ~0.65 even with the strongest
-        embedder. With the renumber, the fixture-level page_tolerance=2
-        absorbs any minor mapping drift and the relevant pages all
-        show up.
+            section 1 — the document's title / cover.
+          - The Nth qualifying heading starts section N. Subordinates
+            (paragraphs, lists, tables, lower-level headings) keep
+            that section until the next bump.
+          - Formats with a native page concept keep their own page
+            numbering; this helper only adds the section index.
         """
-        page = 1
+        section = 1
         out: list[ParsedElement] = []
         for el in elements:
             if el.type == "heading":
                 level = el.heading_level or 1
                 if level in bump_levels and out:
-                    # A qualifying heading after content bumps the page.
-                    # The heading itself anchors to the NEW page so a
-                    # query like "Section 2: Method" lands on the
-                    # heading text, not the previous section's last
-                    # paragraph.
-                    page += 1
-            # All elements get the current page — head-and-tail alike.
+                    # A qualifying heading after content starts a new
+                    # section. The heading itself anchors to the NEW
+                    # section so a query like "Section 2: Method" lands
+                    # on the heading text, not the previous section's
+                    # last paragraph.
+                    section += 1
+            # All elements get the current section — head-and-tail alike.
             out.append(ParsedElement(
-                type=el.type, text=el.text, page=page,
+                type=el.type, text=el.text, page=el.page,
                 bbox=el.bbox, heading_level=el.heading_level,
                 section_path=list(el.section_path),
+                section_index=section,
             ))
         return out
 
@@ -1493,7 +1492,7 @@ class UniversalParser:
         # Group by page to know the page-height for each element.
         page_rects: dict[int, Optional[tuple]] = {}
         for el in elements:
-            if el.bbox and el.page not in page_rects:
+            if el.bbox and el.page is not None and el.page not in page_rects:
                 page_rects[el.page] = el.bbox  # not quite a page rect but works as a height proxy
         # Without per-page rects we'd need to track page heights through
         # _parse_pdf_page. Heuristic fallback: standard A4 / Letter
@@ -2050,20 +2049,13 @@ class UniversalParser:
             if rows:
                 elements.append(ParsedElement(type="table", text="\n".join(rows), page=page))
         elements = self._attach_section_paths(elements)
-        # DOCX: derive page from Heading 1 positions when the
-        # `docx_page_by_heading` opt-in flag is set (heading-only
-        # derivation, matching the ODT-style convention used by the
-        # 10_gov_docx fixture's ground truth). Default bump_levels
-        # are (1, 2) — Heading 1 + Heading 2 — which inflates page
-        # counts on docs where Heading 2 paragraphs are sub-section
-        # labels rather than page boundaries. The `<w:br w:type="page"/>`
-        # counter above is preserved on each element's `page` already;
-        # this final pass overrides it with section-based numbering
-        # so ground-truth queries anchored to Heading-1 boundaries
-        # can hit the right content. See UniversalParser.__init__ for
-        # the trade-off rationale.
+        # DOCX: the `<w:br w:type="page"/>` counter above is the page
+        # number — Word's own page boundaries are the only page
+        # information the file actually carries, so that is what stays
+        # in `page`. The heading pass adds `section_index` on top of
+        # it, and leaves `page` alone.
         bump_levels = (1,) if self._docx_page_by_heading else (1, 2)
-        return self._renumber_pages_by_headings(elements, bump_levels=bump_levels)
+        return self._assign_section_indices(elements, bump_levels=bump_levels)
 
     def _parse_pptx(self, file_bytes: bytes, filename: str) -> list[ParsedElement]:
         import pptx
@@ -2146,7 +2138,7 @@ class UniversalParser:
             # signal.
             if ws.sheet_state != "visible":
                 continue
-            elements.append(ParsedElement(type="heading", text=ws.title, page=1, heading_level=1))
+            elements.append(ParsedElement(type="heading", text=ws.title, heading_level=1))
 
             # Compute the set of hidden column indices and hidden row
             # indices so we can drop them from the emitted table — their
@@ -2249,20 +2241,20 @@ class UniversalParser:
 
             if len(data_rows) <= MAX_TABLE_ROWS_PER_CHUNK:
                 elements.append(ParsedElement(
-                    type="table", text="\n".join([header, sep, *data_rows]), page=1,
+                    type="table", text="\n".join([header, sep, *data_rows]),
                 ))
             else:
                 for start in range(0, len(data_rows), MAX_TABLE_ROWS_PER_CHUNK):
                     piece = data_rows[start:start + MAX_TABLE_ROWS_PER_CHUNK]
                     elements.append(ParsedElement(
-                        type="table", text="\n".join([header, sep, *piece]), page=1,
+                        type="table", text="\n".join([header, sep, *piece]),
                     ))
         elements = self._attach_section_paths(elements)
-        # XLSX: each sheet name is emitted as a level-1 heading, so the
-        # page-derivation pass naturally gives each sheet its own page
-        # number. That's the convention every spreadsheet ground-truth
-        # query I've seen uses — "Sheet 1 row 4" → page 1.
-        return self._renumber_pages_by_headings(elements, bump_levels=(1,))
+        # XLSX: a spreadsheet has no pages. Each sheet name is emitted
+        # as a level-1 heading, so the section pass gives each sheet
+        # its own section number — which is the honest way to say
+        # "Sheet 1" — and `page` stays null.
+        return self._assign_section_indices(elements, bump_levels=(1,))
 
     @staticmethod
     def _html_inline_text(el) -> str:
@@ -2362,7 +2354,7 @@ class UniversalParser:
                 # alt text so retrieval can still find it.
                 elements.append(ParsedElement(
                     type="image_caption",
-                    text=f"[Remote image: {alt or src}]", page=1,
+                    text=f"[Remote image: {alt or src}]",
                 ))
                 continue
             else:
@@ -2370,7 +2362,7 @@ class UniversalParser:
                 # so emit a placeholder like for remote URLs.
                 elements.append(ParsedElement(
                     type="image_caption",
-                    text=f"[Image (relative URL): {alt or src}]", page=1,
+                    text=f"[Image (relative URL): {alt or src}]",
                 ))
                 continue
             if blob is None:
@@ -2378,7 +2370,7 @@ class UniversalParser:
             if mime.lower() not in CAPTIONABLE_IMAGE_MIMES:
                 continue
             element = ParsedElement(
-                type="image_caption", text="[Diagram/figure \u2014 pending vision]", page=1,
+                type="image_caption", text="[Diagram/figure \u2014 pending vision]",
             )
             elements.append(element)
             self._queue_vision_caption(
@@ -2390,19 +2382,19 @@ class UniversalParser:
             if el.name.startswith("h"):
                 txt = el.get_text(strip=True)
                 if txt:
-                    elements.append(ParsedElement(type="heading", text=txt, page=1, heading_level=int(el.name[1])))
+                    elements.append(ParsedElement(type="heading", text=txt, heading_level=int(el.name[1])))
             elif el.name == "p":
                 txt = self._html_inline_text(el)
                 if txt:
-                    elements.append(ParsedElement(type="paragraph", text=txt, page=1))
+                    elements.append(ParsedElement(type="paragraph", text=txt))
             elif el.name == "li":
                 txt = el.get_text(strip=True)
                 if txt:
-                    elements.append(ParsedElement(type="list_item", text=txt, page=1))
+                    elements.append(ParsedElement(type="list_item", text=txt))
             elif el.name == "pre":
                 txt = el.get_text(strip=True)
                 if txt:
-                    elements.append(ParsedElement(type="code", text=txt, page=1))
+                    elements.append(ParsedElement(type="code", text=txt))
             elif el.name == "table":
                 rows = []
                 trs = el.find_all("tr")
@@ -2414,17 +2406,15 @@ class UniversalParser:
                     if i == 0:
                         rows.append(" | ".join(["---"] * len(cells)))
                 if rows:
-                    elements.append(ParsedElement(type="table", text="\n".join(rows), page=1))
+                    elements.append(ParsedElement(type="table", text="\n".join(rows)))
         elements = self._attach_section_paths(elements)
-        # HTML has no native page numbers; derive them from H1+H2
-        # heading positions so ground-truth queries like "page 4" can
-        # actually hit the right content. Without this, every chunk
-        # carries page=1 and MISSING_FROM_CORPUS fires on every query
-        # whose relevant page isn't 1.
-        return self._renumber_pages_by_headings(elements, bump_levels=(1, 2))
+        # HTML has no pages. The H1+H2 pass numbers the sections, so a
+        # chunk can be cited by the section it sits in; `page` stays
+        # null because there is no page to point at.
+        return self._assign_section_indices(elements, bump_levels=(1, 2))
 
     def _parse_raw_image(self, file_bytes: bytes, mime_type: str) -> list[ParsedElement]:
-        element = ParsedElement(type="image_caption", text="[Image \u2014 pending vision]", page=1)
+        element = ParsedElement(type="image_caption", text="[Image \u2014 pending vision]")
         if self.vision:
             self._queue_vision_caption(element, file_bytes, mime_type, context=CAPTION_PROMPT,
                                         truncate_summary=True, max_tokens=DIAGRAM_CAPTION_MAX_TOKENS)
@@ -2460,7 +2450,7 @@ class UniversalParser:
             block = block.strip()
             if not block:
                 continue
-            elements.append(ParsedElement(type="paragraph", text=block, page=1))
+            elements.append(ParsedElement(type="paragraph", text=block))
         return elements
 
     # -- Markdown (Tier 1.2) ----------------------------------------------
@@ -2514,12 +2504,12 @@ class UniversalParser:
                     stripped = re.sub(r"^\s*(?:[-*+]|\d+\.)\s+", "", l).strip()
                     if stripped:
                         elements.append(ParsedElement(
-                            type="list_item", text=stripped, page=1,
+                            type="list_item", text=stripped,
                         ))
             else:
                 joined = " ".join(p.strip() for p in para_buf if p.strip()).strip()
                 if joined:
-                    elements.append(ParsedElement(type="paragraph", text=joined, page=1))
+                    elements.append(ParsedElement(type="paragraph", text=joined))
             para_buf.clear()
 
         while i < len(lines):
@@ -2530,7 +2520,7 @@ class UniversalParser:
                     in_code = True
                     code_buf = []
                 else:
-                    elements.append(ParsedElement(type="code", text="\n".join(code_buf), page=1))
+                    elements.append(ParsedElement(type="code", text="\n".join(code_buf)))
                     in_code = False
                     code_buf = []
                 i += 1
@@ -2546,7 +2536,7 @@ class UniversalParser:
                 level = min(len(m.group(1)), 6)
                 elements.append(ParsedElement(
                     type="heading", text=m.group(2).strip(),
-                    page=1, heading_level=level,
+                    heading_level=level,
                 ))
                 i += 1
                 continue
@@ -2572,14 +2562,14 @@ class UniversalParser:
             i += 1
 
         if in_code and code_buf:
-            elements.append(ParsedElement(type="code", text="\n".join(code_buf), page=1))
+            elements.append(ParsedElement(type="code", text="\n".join(code_buf)))
         flush_para()
-        # Markdown: `#` and `##` headings bump the page. The chunker's
-        # atomic-type treatment keeps heading-level elements addressable
-        # for citation; this pass ensures each `# Heading` / `## Heading`
-        # starts a new "page" for ground-truth queries that reference
-        # the section.
-        return self._renumber_pages_by_headings(elements, bump_levels=(1, 2))
+        # Markdown: `#` and `##` headings start a new section. The
+        # chunker's atomic-type treatment keeps heading-level elements
+        # addressable for citation; this pass gives each section its
+        # own number, and `page` stays null — a Markdown file has no
+        # pages.
+        return self._assign_section_indices(elements, bump_levels=(1, 2))
 
     @staticmethod
     def _md_table_to_element(table_lines: list[str]) -> ParsedElement:
@@ -2591,14 +2581,14 @@ class UniversalParser:
         rows = [split_row(l) for l in table_lines]
         if len(rows) < 2:
             # Just a header — fall back to paragraph.
-            return ParsedElement(type="paragraph", text=table_lines[0], page=1)
+            return ParsedElement(type="paragraph", text=table_lines[0])
         header = rows[0]
         # rows[1] is the separator, drop it
         data_rows = rows[2:]
         sep = " | ".join(["---"] * len(header))
         out = [" | ".join(header), sep]
         out.extend(" | ".join(r) for r in data_rows)
-        return ParsedElement(type="table", text="\n".join(out), page=1)
+        return ParsedElement(type="table", text="\n".join(out))
 
     # -- CSV (Tier 1.3) ----------------------------------------------------
 
@@ -2633,13 +2623,13 @@ class UniversalParser:
         if len(data_rows) <= MAX_TABLE_ROWS_PER_CHUNK:
             chunk = "\n".join([" | ".join(header), sep,
                                *[" | ".join(r) for r in data_rows]])
-            elements.append(ParsedElement(type="table", text=chunk, page=1))
+            elements.append(ParsedElement(type="table", text=chunk))
         else:
             for start in range(0, len(data_rows), MAX_TABLE_ROWS_PER_CHUNK):
                 piece = data_rows[start:start + MAX_TABLE_ROWS_PER_CHUNK]
                 chunk = "\n".join([" | ".join(header), sep,
                                    *[" | ".join(r) for r in piece]])
-                elements.append(ParsedElement(type="table", text=chunk, page=1))
+                elements.append(ParsedElement(type="table", text=chunk))
         return elements
 
     # -- JSON (Tier 1.4) ---------------------------------------------------
@@ -2666,7 +2656,7 @@ class UniversalParser:
             elements.append(ParsedElement(
                 type="paragraph",
                 text=f"{' > '.join(section_path) or 'root'}: (truncated, depth > {MAX_JSON_DEPTH})",
-                page=1,
+
             ))
             return
 
@@ -2682,7 +2672,7 @@ class UniversalParser:
                     sep = " | ".join(["---"] * len(keys))
                     rows = [" | ".join(str(x.get(k, "")) for k in keys) for x in node]
                     chunk = "\n".join([" | ".join(keys), sep, *rows])
-                    elements.append(ParsedElement(type="table", text=chunk, page=1,
+                    elements.append(ParsedElement(type="table", text=chunk,
                                                    section_path=list(section_path)))
                     return
             # Otherwise: scalar items as paragraphs.
@@ -2691,7 +2681,7 @@ class UniversalParser:
                     self._json_walk(item, elements, section_path, depth + 1)
                 else:
                     elements.append(ParsedElement(
-                        type="paragraph", text=str(item), page=1,
+                        type="paragraph", text=str(item),
                         section_path=list(section_path),
                     ))
             return
@@ -2700,20 +2690,20 @@ class UniversalParser:
             for k, v in node.items():
                 if isinstance(v, (dict, list)):
                     elements.append(ParsedElement(
-                        type="heading", text=str(k), page=1, heading_level=3,
+                        type="heading", text=str(k), heading_level=3,
                         section_path=list(section_path),
                     ))
                     self._json_walk(v, elements, section_path + [str(k)], depth + 1)
                 else:
                     elements.append(ParsedElement(
-                        type="paragraph", text=f"{k}: {v}", page=1,
+                        type="paragraph", text=f"{k}: {v}",
                         section_path=list(section_path),
                     ))
             return
 
         # Scalar leaf.
         elements.append(ParsedElement(
-            type="paragraph", text=str(node), page=1,
+            type="paragraph", text=str(node),
             section_path=list(section_path),
         ))
 
@@ -2829,7 +2819,7 @@ class UniversalParser:
             block = block.strip()
             if not block:
                 continue
-            elements.append(ParsedElement(type="paragraph", text=block, page=1))
+            elements.append(ParsedElement(type="paragraph", text=block))
         return elements
 
     # -- Legacy XLS (Tier 2.2) ---------------------------------------------
@@ -2859,7 +2849,7 @@ class UniversalParser:
                 continue
             sh = book.sheet_by_index(sheet_idx)
             elements.append(ParsedElement(
-                type="heading", text=sh.name, page=1, heading_level=1,
+                type="heading", text=sh.name, heading_level=1,
             ))
             rows_text: list[str] = []
             for r in range(sh.nrows):
@@ -2892,13 +2882,13 @@ class UniversalParser:
                 data_rows = rows_text[1:]
             if len(data_rows) <= MAX_TABLE_ROWS_PER_CHUNK:
                 elements.append(ParsedElement(
-                    type="table", text="\n".join([header, sep, *data_rows]), page=1,
+                    type="table", text="\n".join([header, sep, *data_rows]),
                 ))
             else:
                 for start in range(0, len(data_rows), MAX_TABLE_ROWS_PER_CHUNK):
                     piece = data_rows[start:start + MAX_TABLE_ROWS_PER_CHUNK]
                     elements.append(ParsedElement(
-                        type="table", text="\n".join([header, sep, *piece]), page=1,
+                        type="table", text="\n".join([header, sep, *piece]),
                     ))
         return elements
 
@@ -2962,7 +2952,7 @@ class UniversalParser:
                 ).strip()
                 if text:
                     elements.append(ParsedElement(
-                        type="heading", text=text, page=1, heading_level=heading_level,
+                        type="heading", text=text, heading_level=heading_level,
                     ))
             elif tag == "p":
                 text = "".join(
@@ -2970,14 +2960,14 @@ class UniversalParser:
                     if hasattr(n, "nodeType") and n.nodeType == n.TEXT_NODE
                 ).strip()
                 if text:
-                    elements.append(ParsedElement(type="paragraph", text=text, page=1))
-        # ODT: page = (count of outline-level 1 + 2 headings seen) + 1.
+                    elements.append(ParsedElement(type="paragraph", text=text))
+        # ODT: section = (count of outline-level 1 + 2 headings seen) + 1.
         # ODT's outline-level attribute is what LibreOffice writes for
         # the heading paragraph style ("Heading 1" → outlinelevel="1",
-        # etc.); counting them in document order gives a stable page
-        # number for every chunk without depending on the document's
-        # actual physical layout.
-        return self._renumber_pages_by_headings(elements, bump_levels=(1, 2))
+        # etc.); counting them in document order gives a stable section
+        # number for every chunk. An ODT has no page boundaries in the
+        # file, so `page` stays null.
+        return self._assign_section_indices(elements, bump_levels=(1, 2))
 
     @staticmethod
     def _parse_odf_spreadsheet(doc) -> list[ParsedElement]:
@@ -2996,7 +2986,7 @@ class UniversalParser:
                 continue
             sheet_name = sheet.getAttribute("name") or "Sheet"
             elements.append(ParsedElement(
-                type="heading", text=sheet_name, page=1, heading_level=1,
+                type="heading", text=sheet_name, heading_level=1,
             ))
             rows_text: list[str] = []
             for tr in sheet.childNodes:
@@ -3045,13 +3035,13 @@ class UniversalParser:
                 header, data_rows = rows_text[0], rows_text[1:]
             if len(data_rows) <= MAX_TABLE_ROWS_PER_CHUNK:
                 elements.append(ParsedElement(
-                    type="table", text="\n".join([header, sep, *data_rows]), page=1,
+                    type="table", text="\n".join([header, sep, *data_rows]),
                 ))
             else:
                 for start in range(0, len(data_rows), MAX_TABLE_ROWS_PER_CHUNK):
                     piece = data_rows[start:start + MAX_TABLE_ROWS_PER_CHUNK]
                     elements.append(ParsedElement(
-                        type="table", text="\n".join([header, sep, *piece]), page=1,
+                        type="table", text="\n".join([header, sep, *piece]),
                     ))
         return elements
 

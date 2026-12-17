@@ -81,6 +81,23 @@ the confidence interval at R@5, and outside it at R@10.
 
 ### Fixed
 
+- Page numbers were fabricated for every non-PDF format. The parser
+  counted a document's headings and wrote the count into the page
+  number, so a three-page document with ten headings reported "page
+  11", and a document with 10 001 headings was refused by
+  `MAX_PAGES_PER_DOCUMENT` as a 10 001-page document. A page number is
+  now reported only where the file carries a page boundary of its own
+  — PDF pages, DOCX page breaks, PPTX slides, EPUB chapters. HTML,
+  Markdown, XLSX, ODT, TXT, CSV and JSON report no page at all; their
+  headings are numbered into a new `section_index` field, which is
+  carried on the chunk, in the stored payload, and in the search
+  response next to `page_number`.
+
+  **This is a breaking change for anything that read `page_number`
+  off a non-PDF chunk.** It is now `null` for those documents, where
+  it used to carry a heading count. A corpus ingested before this
+  change keeps its old numbers until it is re-ingested.
+
 - The local store's default file name no longer orphans a corpus across
   the rename (see above).
 

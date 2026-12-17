@@ -100,10 +100,16 @@ _ABBREVIATIONS = {"mr", "mrs", "ms", "dr", "prof", "sr", "jr", "vs", "etc",
 @dataclass
 class SourceMetadata:
     file_name: str
-    page_number: int                       # first page this chunk touches
+    #: The page this chunk touches — `None` when the document's format
+    #: has no pages. A heading count is a section number, so it goes
+    #: in `section_index`, not here.
+    page_number: Optional[int]
     bbox: Optional[tuple]                  # only set when the chunk stays on one page
     section_path: list[str]
     page_numbers: list[int] = field(default_factory=list)   # every distinct page spanned
+    #: The section this chunk sits in — the heading group it belongs
+    #: to, numbered from 1 in document order.
+    section_index: Optional[int] = None
 
 
 @dataclass
@@ -562,8 +568,13 @@ def _combine_paragraph_chunks(prev: ChunkRecord, nxt: ChunkRecord) -> ChunkRecor
     bbox = prev.source.bbox if prev.source.bbox == nxt.source.bbox else None
     section_path = (prev.source.section_path if prev.source.section_path == nxt.source.section_path
                     else _common_section_prefix(prev.source.section_path, nxt.source.section_path))
-    source = SourceMetadata(file_name=prev.source.file_name, page_number=pages[0], bbox=bbox,
-                             section_path=section_path, page_numbers=pages)
+    # A document with no pages has no page numbers to merge — the
+    # chunk keeps the section it starts in and no page at all.
+    section_index = prev.source.section_index
+    source = SourceMetadata(file_name=prev.source.file_name,
+                             page_number=pages[0] if pages else None, bbox=bbox,
+                             section_path=section_path, page_numbers=pages,
+                             section_index=section_index)
     return ChunkRecord(
         doc_id=prev.doc_id, chunk_id=str(uuid.uuid4()), text=text,
         embed_text=_with_context(text, source.section_path),
@@ -664,11 +675,17 @@ def _process_run(run_elements: list[ParsedElement], breadcrumb: list[str],
 
     for group_text, group_start, group_end in groups:
         touched = [el for (s, e, el) in offsets if e > group_start and s < group_end]
-        pages = sorted({el.page for el in touched}) or [run_elements[0].page]
-        bbox = touched[0].bbox if len(pages) == 1 and touched and touched[0].bbox else None
+        # `el.page` is None for a format with no pages, so the page set
+        # is built from the elements that actually carry one.
+        pages = sorted({el.page for el in touched if el.page is not None})
+        bbox = touched[0].bbox if len(pages) <= 1 and touched and touched[0].bbox else None
         text = group_text.strip()
-        source = SourceMetadata(file_name=file_name, page_number=pages[0], bbox=bbox,
-                                 section_path=list(breadcrumb), page_numbers=pages)
+        section_index = next((el.section_index for el in touched
+                              if getattr(el, "section_index", None) is not None), None)
+        source = SourceMetadata(file_name=file_name,
+                                 page_number=pages[0] if pages else None, bbox=bbox,
+                                 section_path=list(breadcrumb), page_numbers=pages,
+                                 section_index=section_index)
         chunks.append(ChunkRecord(
             doc_id=doc_id, chunk_id=str(uuid.uuid4()), text=text,
             embed_text=_with_context(text, breadcrumb),
@@ -693,8 +710,8 @@ def chunk_elements(elements: list[ParsedElement], doc_id: str, file_name: str,
                      doc_id, file_name, chunks)
         run_buffer = []
 
-    def _prev_chunk_is_atomic_on_same_page(page: int) -> bool:
-        return (bool(chunks) and chunks[-1].element_type in ATOMIC_TYPES
+    def _prev_chunk_is_atomic_on_same_page(page: Optional[int]) -> bool:
+        return (page is not None and bool(chunks) and chunks[-1].element_type in ATOMIC_TYPES
                 and chunks[-1].source.page_number == page)
 
     def _next_is_atomic_on_same_page(idx: int) -> bool:
@@ -811,7 +828,9 @@ def chunk_elements(elements: list[ParsedElement], doc_id: str, file_name: str,
         first, last = pending_orphan_headings[0], pending_orphan_headings[-1]
         ancestor_context = first.section_path[:-1]
         source = SourceMetadata(file_name=file_name, page_number=last.page, bbox=last.bbox,
-                                 section_path=ancestor_context, page_numbers=[last.page])
+                                 section_path=ancestor_context,
+                                 page_numbers=[last.page] if last.page is not None else [],
+                                 section_index=getattr(last, "section_index", None))
         chunks.append(ChunkRecord(
             doc_id=doc_id, chunk_id=str(uuid.uuid4()), text=combined_text,
             embed_text=_with_context(combined_text, ancestor_context),
@@ -825,7 +844,9 @@ def chunk_elements(elements: list[ParsedElement], doc_id: str, file_name: str,
 
 def _atomic_pieces(el: ParsedElement, file_name: str):
     source = SourceMetadata(file_name=file_name, page_number=el.page, bbox=el.bbox,
-                             section_path=el.section_path, page_numbers=[el.page])
+                             section_path=el.section_path,
+                             page_numbers=[el.page] if el.page is not None else [],
+                             section_index=getattr(el, "section_index", None))
     if el.type != "table":
         yield el.text, source
         return
@@ -864,6 +885,7 @@ def _chunk_baseline(elements: list[ParsedElement], doc_id: str,
     char_offset = 0
     page_for_buffer: Optional[int] = None
     section_for_buffer: list[str] = []
+    section_index_for_buffer: Optional[int] = None
 
     def _flush() -> None:
         nonlocal buffer, buf_len, char_offset
@@ -875,10 +897,11 @@ def _chunk_baseline(elements: list[ParsedElement], doc_id: str,
             return
         source = SourceMetadata(
             file_name=file_name,
-            page_number=page_for_buffer if page_for_buffer is not None else 0,
+            page_number=page_for_buffer,
             bbox=None,
             section_path=list(section_for_buffer),
             page_numbers=[page_for_buffer] if page_for_buffer is not None else [],
+            section_index=section_index_for_buffer,
         )
         span = (char_offset, char_offset + len(text))
         chunks.append(ChunkRecord(
@@ -902,6 +925,7 @@ def _chunk_baseline(elements: list[ParsedElement], doc_id: str,
         if not el.text:
             continue
         page_for_buffer = el.page if hasattr(el, "page") else page_for_buffer
+        section_index_for_buffer = getattr(el, "section_index", None)
         if hasattr(el, "section_path") and el.section_path:
             section_for_buffer = list(el.section_path)
         # Split the element text on whitespace so we don't carry massive
@@ -938,6 +962,7 @@ def _chunk_sentence_bounded(elements: list[ParsedElement], doc_id: str,
     char_offset = 0
     page_for_buf: Optional[int] = None
     section_for_buf: list[str] = []
+    section_index_for_buf: Optional[int] = None
 
     def _flush() -> None:
         nonlocal buf, buf_len, char_offset
@@ -949,10 +974,11 @@ def _chunk_sentence_bounded(elements: list[ParsedElement], doc_id: str,
             return
         source = SourceMetadata(
             file_name=file_name,
-            page_number=page_for_buf if page_for_buf is not None else 0,
+            page_number=page_for_buf,
             bbox=None,
             section_path=list(section_for_buf),
             page_numbers=[page_for_buf] if page_for_buf is not None else [],
+            section_index=section_index_for_buf,
         )
         span = (char_offset, char_offset + len(text))
         chunks.append(ChunkRecord(
@@ -975,6 +1001,7 @@ def _chunk_sentence_bounded(elements: list[ParsedElement], doc_id: str,
         if not el.text:
             continue
         page_for_buf = el.page if hasattr(el, "page") else page_for_buf
+        section_index_for_buf = getattr(el, "section_index", None)
         if hasattr(el, "section_path") and el.section_path:
             section_for_buf = list(el.section_path)
         for sentence in _split_sentences(el.text):
@@ -1024,6 +1051,7 @@ def _chunk_recursive_token(elements: list[ParsedElement], doc_id: str,
     char_offset = 0
     page_for_buf: Optional[int] = None
     section_for_buf: list[str] = []
+    section_index_for_buf: Optional[int] = None
 
     def _flush() -> None:
         nonlocal buf, buf_len, char_offset
@@ -1035,10 +1063,11 @@ def _chunk_recursive_token(elements: list[ParsedElement], doc_id: str,
             return
         source = SourceMetadata(
             file_name=file_name,
-            page_number=page_for_buf if page_for_buf is not None else 0,
+            page_number=page_for_buf,
             bbox=None,
             section_path=list(section_for_buf),
             page_numbers=[page_for_buf] if page_for_buf is not None else [],
+            section_index=section_index_for_buf,
         )
         span = (char_offset, char_offset + len(text))
         chunks.append(ChunkRecord(
@@ -1057,6 +1086,7 @@ def _chunk_recursive_token(elements: list[ParsedElement], doc_id: str,
         if not el.text:
             continue
         page_for_buf = el.page if hasattr(el, "page") else page_for_buf
+        section_index_for_buf = getattr(el, "section_index", None)
         if hasattr(el, "section_path") and el.section_path:
             section_for_buf = list(el.section_path)
         for unit in _split(el.text, 0):

@@ -173,6 +173,8 @@ class TestQdrantSearchV0Path:
                 "doc_id": "doc-1",
                 "chunk_id": "chunk-1",
                 "page_number": 7,
+                # A payload written before the field existed has none.
+                "section_index": None,
                 "section_path": ["H1", "H2"],
                 "element_type": "paragraph",
                 "is_parent": False,  # default for v0 path
@@ -559,6 +561,8 @@ class TestPgVectorSearchSQLComposition:
                 "doc_id": "doc-1",
                 "chunk_id": "uuid-1",
                 "page_number": 3,
+                # A payload written before the field existed has none.
+                "section_index": None,
                 "section_path": ["X"],
                 "element_type": "paragraph",
                 "is_parent": False,

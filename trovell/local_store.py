@@ -25,7 +25,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from .models import source_fields
+from .models import source_fields, source_section_index
 
 __all__ = ["SqliteAdapter"]
 
@@ -691,6 +691,7 @@ class SqliteAdapter:
         for row in rows:
             payload = _safe_json(row["payload"])
             page_number, section_path = source_fields(payload)
+            section_index = source_section_index(payload)
             stored_section = _decode_section_path(row["section_path"])
             out.append({
                 "chunk_id": row["chunk_id"],
@@ -699,6 +700,7 @@ class SqliteAdapter:
                 "page_number": (
                     row["page_number"] if row["page_number"] is not None else page_number
                 ),
+                "section_index": section_index,
                 "section_path": stored_section or section_path,
                 "element_type": row["element_type"] or payload.get("element_type", ""),
                 "is_parent": bool(row["is_parent"]),
@@ -770,6 +772,7 @@ class SqliteAdapter:
             # existed, whose column values are NULL.
             payload = _safe_json(row["payload"])
             payload_page, payload_section = source_fields(payload)
+            section_index = source_section_index(payload)
             page_number = row["page_number"]
             if page_number is None:
                 page_number = payload_page
@@ -784,6 +787,7 @@ class SqliteAdapter:
                 "doc_id": row["doc_id"] or "",
                 "chunk_id": payload.get("chunk_id", row["chunk_id"]),
                 "page_number": page_number,
+                "section_index": section_index,
                 "section_path": section_path,
                 "element_type": element_type,
                 "is_parent": bool(row["is_parent"]),
@@ -815,12 +819,14 @@ class SqliteAdapter:
         for row in rows:
             payload = _safe_json(row["payload"])
             page_number, section_path = source_fields(payload)
+            section_index = source_section_index(payload)
             parents[row["chunk_id"]] = {
                 "id": row["chunk_id"],
                 "text": row["text"] or payload.get("text", ""),
                 "doc_id": payload.get("doc_id", ""),
                 "chunk_id": row["chunk_id"],
                 "page_number": page_number,
+                "section_index": section_index,
                 "section_path": section_path,
                 "element_type": payload.get("element_type", ""),
                 "is_parent": True,

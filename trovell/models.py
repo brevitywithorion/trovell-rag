@@ -5,10 +5,15 @@ from pydantic import BaseModel, Field
 
 class SourceMetadata(BaseModel):
     file_name: str
+    #: The page this chunk is on. `None` for formats with no pages —
+    #: a heading count is a section number, not a page number.
     page_number: Optional[int] = None
     bbox: Optional[Tuple[float, float, float, float]] = None
     section_path: List[str] = []  # Updated to List[str] to match smart_chunker.py
     page_numbers: List[int] = []  # every distinct page this chunk spans (first page also goes here)
+    #: The section this chunk sits in — the heading group it belongs
+    #: to, numbered from 1 in document order.
+    section_index: Optional[int] = None
 
 class ChunkRecord(BaseModel):
     doc_id: str
@@ -66,6 +71,20 @@ def source_fields(payload: dict) -> tuple:
     if section is None:
         section = payload.get("section_path")
     return page, list(section or [])
+
+
+def source_section_index(payload: dict) -> Optional[int]:
+    """The section number of a stored chunk, or None.
+
+    Like `source_fields`, it accepts both the nested `source` level and
+    the legacy top level, so a payload written by an older build still
+    reads correctly.
+    """
+    source = payload.get("source") or {}
+    index = source.get("section_index")
+    if index is None:
+        index = payload.get("section_index")
+    return index
 
 class JobStatus(BaseModel):
     job_id: str

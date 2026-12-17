@@ -26,7 +26,8 @@ Schema-version contract:
   - Missing / failing adapter → treated as v0 (legacy default).
 
 Backward-compat response shape:
-    id, score, text, doc_id, chunk_id, page_number, section_path,
+    id, score, text, doc_id, chunk_id, page_number, section_index,
+    section_path,
     element_type, is_parent, parent_id, parent_text,
     parent_page_number, parent_section_path, chunking_strategy
 v0 hits carry parent_* as None / empty.
@@ -607,6 +608,7 @@ def _hybrid_fuse(
                     "doc_id": bm25_meta.get("doc_id", ""),
                     "text": bm25_meta.get("text", ""),
                     "page_number": bm25_meta.get("page_number"),
+                    "section_index": bm25_meta.get("section_index"),
                     "section_path": bm25_meta.get("section_path") or [],
                     "element_type": bm25_meta.get("element_type", ""),
                     "is_parent": bm25_meta.get("is_parent", False),
@@ -732,6 +734,7 @@ def _apply_rerank(query_text, candidates, reranker):
             "doc_id": orig.get("doc_id", ""),
             "chunk_id": orig.get("chunk_id", c.id),
             "page_number": orig.get("page_number"),
+            "section_index": orig.get("section_index"),
             "section_path": orig.get("section_path") or [],
             "element_type": orig.get("element_type", ""),
             "is_parent": orig.get("is_parent", False),
@@ -791,6 +794,7 @@ def _resolve_parents(db, hits):
             "doc_id": h.get("doc_id", ""),
             "chunk_id": h.get("chunk_id", h.get("id")),
             "page_number": h.get("page_number"),
+            "section_index": h.get("section_index"),
             "section_path": h.get("section_path") or [],
             "element_type": h.get("element_type", ""),
             "is_parent": h.get("is_parent", False),
@@ -815,6 +819,7 @@ def _with_v0_parent_defaults(h):
         "doc_id": h.get("doc_id", ""),
         "chunk_id": h.get("chunk_id", h.get("id")),
         "page_number": h.get("page_number"),
+        "section_index": h.get("section_index"),
         "section_path": h.get("section_path") or [],
         "element_type": h.get("element_type", ""),
         "is_parent": False,
