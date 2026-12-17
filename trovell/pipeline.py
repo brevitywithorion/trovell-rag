@@ -64,7 +64,12 @@ def _check_document_size(elements, chunks) -> None:
             f"limit of {max_chunks}. Split it, or raise "
             f"MAX_CHUNKS_PER_DOCUMENT."
         )
-    pages = [e.page for e in elements if getattr(e, "page", None)]
+    # Only the pages the format actually reported count towards this
+    # cap. A document whose format has no pages (HTML, Markdown, XLSX,
+    # ...) reports none, and its size is bounded by the chunk cap
+    # alone; a DOCX reports the number of page breaks in the file, not
+    # a heading count.
+    pages = {e.page for e in elements if getattr(e, "page", None)}
     if max_pages and pages and max(pages) > max_pages:
         raise ValueError(
             f"this document has {max(pages)} pages, which is over the limit "
@@ -104,6 +109,7 @@ def _build_chunk_record(
         section_path=sc.source.section_path,
         page_numbers=getattr(sc.source, 'page_numbers', []) or [sc.source.page_number]
             if sc.source.page_number else [],
+        section_index=getattr(sc.source, "section_index", None),
     )
     return ChunkRecord(
         doc_id=sc.doc_id,

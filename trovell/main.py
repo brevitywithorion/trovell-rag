@@ -907,6 +907,7 @@ async def search(body: SearchRequest):
             "doc_id": hit.get("doc_id", ""),
             "text": hit.get("text", ""),
             "page_number": hit.get("page_number"),
+            "section_index": hit.get("section_index"),
             "section_path": hit.get("section_path") or [],
             "element_type": hit.get("element_type", ""),
             "chunking_strategy": hit.get("chunking_strategy", ""),
@@ -1469,6 +1470,7 @@ async def preview_chunks(
                 "section_path": sc.source.section_path,
                 "source": {
                     "page_number": sc.source.page_number,
+                    "section_index": getattr(sc.source, "section_index", None),
                     "page_numbers": getattr(sc.source, 'page_numbers', [sc.source.page_number]
                                             if sc.source.page_number else []),
                 },
@@ -1611,7 +1613,11 @@ def get_visualizer_ui():
                                 chunk.text.replace(/</g, "&lt;").replace(/>/g, "&gt;")
                             }</div>
                             <div class="px-4 py-3 border-t border-gray-700 bg-gray-900/80 flex justify-between text-xs text-gray-400 font-mono">
-                                <span>Page ${chunk.source.page_number}</span>
+                                <span>${chunk.source.page_number != null
+                                    ? `Page ${chunk.source.page_number}`
+                                    : (chunk.source.section_index != null
+                                        ? `Section ${chunk.source.section_index}`
+                                        : 'No page numbers')}</span>
                                 <span>Hash: ${chunk.content_hash.substring(0, 8)}</span>
                             </div>
                         `;
@@ -1781,6 +1787,7 @@ async def retrieval_lab_prepare(
             "embed_text": et,
             "element_type": sc.element_type,
             "page_number": sc.source.page_number,
+            "section_index": getattr(sc.source, "section_index", None),
             "section_path": sc.source.section_path or [],
             "content_hash": sc.content_hash,
         }
@@ -1839,6 +1846,7 @@ async def retrieval_lab_prepare(
                         "doc_id": "lab",
                         "text": c["text"] or "",
                         "page_number": c.get("page_number"),
+                        "section_index": c.get("section_index"),
                         "section_path": c.get("section_path") or [],
                         "element_type": c.get("element_type", ""),
                         "rank_index": i,  # for fallback hit-shape build
@@ -1960,6 +1968,7 @@ async def retrieval_lab_search(
                 "chunk_id": c["chunk_id"],
                 "text": c["text"],
                 "page_number": c["page_number"],
+                "section_index": c.get("section_index"),
                 "section_path": c["section_path"],
                 "element_type": c["element_type"],
             })
@@ -2004,6 +2013,7 @@ async def retrieval_lab_search(
                 "chunk_id": cid,
                 "text": c["text"],
                 "page_number": c["page_number"],
+                "section_index": c.get("section_index"),
                 "section_path": c["section_path"],
                 "element_type": c["element_type"],
                 "rrf_score": slot["score"],
@@ -2073,6 +2083,7 @@ async def retrieval_lab_search(
             "chunk_id": h["chunk_id"],
             "text": h["text"],
             "page_number": h["page_number"],
+            "section_index": h.get("section_index"),
             "section_path": h["section_path"],
             "element_type": h["element_type"],
             "rrf_rank_dense": h["rrf_rank_dense"],

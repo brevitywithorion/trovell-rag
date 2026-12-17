@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Protocol, Tuple
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from trovell.config import DEFAULTS, data_path
-from trovell.models import ChunkRecord, source_fields
+from trovell.models import ChunkRecord, source_fields, source_section_index
 
 log = logging.getLogger("ingest.adapters")
 
@@ -646,11 +646,13 @@ class QdrantAdapter:
             for p in points:
                 payload = p.payload or {}
                 page_number, section_path = source_fields(payload)
+                section_index = source_section_index(payload)
                 out.append({
                     "chunk_id": str(payload.get("chunk_id") or p.id),
                     "doc_id": payload.get("doc_id", "") or "",
                     "text": payload.get("text", "") or "",
                     "page_number": page_number,
+                    "section_index": section_index,
                     "section_path": section_path,
                     "element_type": payload.get("element_type", ""),
                     "is_parent": bool(payload.get("is_parent", False)),
@@ -685,6 +687,7 @@ class QdrantAdapter:
         through `search()` without TypeError downstream."""
         payload = h.payload or {}
         page_number, section_path = source_fields(payload)
+        section_index = source_section_index(payload)
         return {
             "id": str(h.id),
             "score": float(h.score or 0.0),
@@ -692,6 +695,7 @@ class QdrantAdapter:
             "doc_id": payload.get("doc_id", ""),
             "chunk_id": payload.get("chunk_id", str(h.id)),
             "page_number": page_number,
+            "section_index": section_index,
             "section_path": section_path,
             "element_type": payload.get("element_type", ""),
             "is_parent": bool(payload.get("is_parent", False)),
@@ -793,9 +797,11 @@ class QdrantAdapter:
             payload = p.payload or {}
             key = str(payload.get("chunk_id") or p.id)
             page_number, section_path = source_fields(payload)
+            section_index = source_section_index(payload)
             out[key] = {
                 "text": payload.get("text", ""),
                 "page_number": page_number,
+                "section_index": section_index,
                 "section_path": section_path,
                 "element_type": payload.get("element_type", ""),
             }
@@ -1069,11 +1075,13 @@ class PgVectorAdapter:
                 except (ValueError, TypeError):
                     payload = {}
             page_number, section_path = source_fields(payload)
+            section_index = source_section_index(payload)
             out.append({
                 "chunk_id": str(row["chunk_id"]),
                 "doc_id": row["doc_id"] or "",
                 "text": payload.get("text", "") or "",
                 "page_number": page_number,
+                "section_index": section_index,
                 "section_path": section_path,
                 "element_type": payload.get("element_type", ""),
                 "is_parent": bool(payload.get("is_parent", False)),
@@ -1116,6 +1124,7 @@ class PgVectorAdapter:
         so callers can use either interchangeably."""
         payload = payload or {}
         page_number, section_path = source_fields(payload)
+        section_index = source_section_index(payload)
         return {
             "id": str(chunk_id),
             "score": float(score),
@@ -1123,6 +1132,7 @@ class PgVectorAdapter:
             "doc_id": doc_id or "",
             "chunk_id": str(chunk_id),
             "page_number": page_number,
+            "section_index": section_index,
             "section_path": section_path,
             "element_type": payload.get("element_type", ""),
             "is_parent": bool(payload.get("is_parent", False)),
@@ -1255,9 +1265,11 @@ class PgVectorAdapter:
             if payload is None:
                 payload = {}
             page_number, section_path = source_fields(payload)
+            section_index = source_section_index(payload)
             out[str(chunk_id)] = {
                 "text": payload.get("text", ""),
                 "page_number": page_number,
+                "section_index": section_index,
                 "section_path": section_path,
                 "element_type": payload.get("element_type", ""),
             }

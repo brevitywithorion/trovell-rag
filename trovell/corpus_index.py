@@ -75,6 +75,7 @@ def build_bm25_index(chunks: List[Dict[str, Any]]):
                 "doc_id": chunk.get("doc_id", ""),
                 "text": chunk.get("text") or "",
                 "page_number": chunk.get("page_number"),
+                "section_index": chunk.get("section_index"),
                 "section_path": chunk.get("section_path") or [],
                 "element_type": chunk.get("element_type", ""),
                 "is_parent": bool(chunk.get("is_parent", False)),
