@@ -114,8 +114,8 @@ for hit in hits:
 `POST /preview` is how you check what the parser made of a document
 before you commit it to the corpus.
 
-If the default PDF parser reports that a file is password-protected,
-remove the password before uploading it again.
+If the parser reports that a PDF is password-protected, a single-file
+`POST /ingest` returns `422`. Remove the password and upload the PDF again.
 
 If the parser cannot open a corrupt DOCX, PPTX or XLSX file, a single-file
 `POST /ingest` returns `422` and names the unreadable file.

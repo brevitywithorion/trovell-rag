@@ -707,12 +707,10 @@ class UniversalParser:
         except Exception as exc:
             exc_module = getattr(type(exc), "__module__", "") or ""
             if any(hint in exc_module.lower() for hint in ("fitz", "pymupdf", "pdfplumber", "pdfminer")):
-                from pdfminer.pdfdocument import PDFPasswordIncorrect
-
-                # pdfplumber wraps the pdfminer exception as its first
-                # argument. On older releases the message can be empty.
-                password_error = isinstance(exc, PDFPasswordIncorrect) or (
-                    bool(exc.args) and isinstance(exc.args[0], PDFPasswordIncorrect)
+                # pdfplumber wraps the original error in args[0]. Check the
+                # type name so other backends don't need to import pdfminer.
+                password_error = type(exc).__name__ == "PDFPasswordIncorrect" or (
+                    bool(exc.args) and type(exc.args[0]).__name__ == "PDFPasswordIncorrect"
                 )
                 msg = str(exc).lower()
                 if password_error or "password" in msg or "encrypt" in msg or "permission" in msg:
