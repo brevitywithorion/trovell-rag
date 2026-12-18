@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from trovell.adapters import EmbeddingAdapter, VectorDBAdapter
-from trovell.errors import NoReadableContentError
+from trovell.errors import NoReadableContentError, dependency_failure, mark_dependency_failure
 from trovell.models import ChunkRecord, SourceMetadata
 
 log = logging.getLogger("ingest.pipeline")
@@ -282,7 +282,18 @@ def ingest_document(
     batch_size = 100
     for i in range(0, len(chunks), batch_size):
         batch = chunks[i:i + batch_size]
-        embeddings = embedder.embed([c.embed_text or c.text for c in batch])
+        try:
+            embeddings = embedder.embed([c.embed_text or c.text for c in batch])
+        except Exception as exc:
+            # The embedding endpoint was not answering. That is a fact
+            # about the deployment, not about the document, so it is
+            # marked as one: the queue retries it, the HTTP path
+            # answers 503. The exception itself is re-raised unchanged
+            # — only the marker is added, and only when the endpoint
+            # was unreachable (a rejected key is not, and fails at
+            # once).
+            mark_dependency_failure(exc, "the embedding endpoint")
+            raise
         for c, emb in zip(batch, embeddings):
             c.embedding = emb
 
@@ -295,7 +306,14 @@ def ingest_document(
     #    leaves the document absent — recoverable by re-ingesting —
     #    rather than present twice, which is not.
     with doc_lock(doc_id):
-        db.replace_chunks(doc_id, chunks, ingest_run_id)
+        try:
+            db.replace_chunks(doc_id, chunks, ingest_run_id)
+        except Exception as exc:
+            # Same as above: the vector store was not answering. The
+            # document is fine and the write never happened, so the
+            # job is worth retrying.
+            mark_dependency_failure(exc, "the vector store")
+            raise
 
     return IngestResult(
         doc_id=doc_id,
@@ -313,7 +331,18 @@ def run_ingestion(job_id: str, doc_id: str, file_bytes: bytes, filename: str, mi
                   parser: UniversalParser, embedder: EmbeddingAdapter, db: VectorDBAdapter,
                   job_store,
                   chunking_mode: str = DEFAULT_CHUNKING_MODE,
-                  chunking_config: Optional[dict] = None):
+                  chunking_config: Optional[dict] = None,
+                  on_dependency_failure=None):
+    """Run one ingest and record what happened on the job row.
+
+    `on_dependency_failure` is called with the exception when the
+    failure was a dependency being unavailable — the embedder or the
+    vector store — rather than the document being bad. It is the
+    queue's chance to requeue the job: the document has not been
+    lost, only the service it needed was briefly down. When it is
+    None (the HTTP path, which answers the client instead) the job
+    row is failed, as it always was.
+    """
     try:
         job_store.update(job_id, status="running")
         result = ingest_document(
@@ -369,7 +398,15 @@ def run_ingestion(job_id: str, doc_id: str, file_bytes: bytes, filename: str, mi
         )
         raise
     except Exception as e:
-        job_store.update(job_id, status="failed", error=str(e))
+        if on_dependency_failure is not None and dependency_failure(e) is not None:
+            # A dependency was not there. The document is fine, so the
+            # caller — the queue — decides what happens to the job.
+            # The row is not failed here: `failed` is terminal, and a
+            # failed row also loses the payload, which is the user's
+            # document.
+            on_dependency_failure(e)
+        else:
+            job_store.update(job_id, status="failed", error=str(e))
         # The failure is recorded on the job row *and* raised. Swallowing
         # it here meant the worker logged "complete" for a job that had
         # failed, and the HTTP path answered 200 for a document that was

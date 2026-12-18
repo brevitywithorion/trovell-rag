@@ -43,8 +43,9 @@ written down in exactly one place — ``ALLOWED_TRANSITIONS``:
 ``running -> running`` is legal: the worker claims a job (which
 writes ``running``) and the ingest then re-asserts the same status.
 ``running -> pending`` is legal: a stale claim is released back to the
-queue. A status may always be written to itself — that is not a
-transition, it is a second write of the same state.
+queue, and so is a job whose dependency was briefly down and that is
+waiting to be tried again. A status may always be written to itself —
+that is not a transition, it is a second write of the same state.
 
 ``complete`` and ``failed`` are terminal. Nothing moves a finished
 job back into the queue, so a completed job cannot go back to
@@ -119,6 +120,7 @@ _UPDATABLE_COLUMNS = frozenset({
     "payload",
     "skipped_elements",
     "skipped_reasons",
+    "next_attempt_at",
 })
 
 
@@ -162,7 +164,8 @@ class JobStore:
                 attempts     INTEGER DEFAULT 0,
                 ocr_failures INTEGER DEFAULT 0,
                 skipped_elements INTEGER DEFAULT 0,
-                skipped_reasons TEXT
+                skipped_reasons TEXT,
+                next_attempt_at REAL
             )
             """
         )
@@ -201,6 +204,7 @@ class JobStore:
             ("ocr_failures", "INTEGER"),
             ("skipped_elements", "INTEGER"),
             ("skipped_reasons", "TEXT"),
+            ("next_attempt_at", "REAL"),
         ):
             if column not in existing:
                 self._conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {decl}")
@@ -246,23 +250,29 @@ class JobStore:
         queue is empty. The whole read-then-mark sequence runs in one
         ``BEGIN IMMEDIATE`` transaction, so two workers racing for the
         same row cannot both win it.
+
+        A job that was requeued with a delay is not claimable until
+        then: the point of the delay is to wait out a dependency that
+        is down, not to hammer it.
         """
+        now = time.time()
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 row = self._conn.execute(
                     "SELECT * FROM jobs "
                     "WHERE status = ? AND payload IS NOT NULL "
+                    "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
                     "ORDER BY created_at LIMIT 1",
-                    (STATUS_PENDING,),
+                    (STATUS_PENDING, now),
                 ).fetchone()
                 if row is None:
                     self._conn.execute("COMMIT")
                     return None
-                now = time.time()
                 self._conn.execute(
                     "UPDATE jobs SET status = ?, claimed_by = ?, claimed_at = ?, "
-                    "updated_at = ?, attempts = COALESCE(attempts, 0) + 1 "
+                    "updated_at = ?, attempts = COALESCE(attempts, 0) + 1, "
+                    "next_attempt_at = NULL "
                     "WHERE job_id = ?",
                     (STATUS_RUNNING, worker_id, now, now, row["job_id"]),
                 )
@@ -280,6 +290,27 @@ class JobStore:
         job["claimed_at"] = now
         job["attempts"] = int(row["attempts"] or 0) + 1
         return job
+
+    def requeue(self, job_id: str, delay_seconds: float, error: str) -> None:
+        """Put a claimed job back in the queue, to be tried again later.
+
+        The status goes back to ``pending``: the job is not finished,
+        it lost its worker to a dependency that was briefly down. The
+        payload — the user's document — is kept, because the whole
+        point is that the document is not lost.
+
+        The delay is what keeps a broken dependency from being retried
+        in a hot loop: the job is not claimable until
+        ``next_attempt_at``.
+        """
+        self.update(
+            job_id,
+            status=STATUS_PENDING,
+            error=error,
+            claimed_by=None,
+            claimed_at=None,
+            next_attempt_at=time.time() + max(0.0, float(delay_seconds)),
+        )
 
     def release_stale_claims(self, stale_seconds: float, max_attempts: int = 0) -> int:
         """Return jobs whose worker died mid-flight to the queue.
@@ -452,6 +483,9 @@ class JobStore:
             ) or 0,
             "skipped_reasons": (
                 row["skipped_reasons"] if "skipped_reasons" in row.keys() else None
+            ),
+            "next_attempt_at": (
+                row["next_attempt_at"] if "next_attempt_at" in row.keys() else None
             ),
         }
 
