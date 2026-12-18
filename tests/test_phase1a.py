@@ -191,12 +191,9 @@ def test_job_store_get_missing_returns_none(tmp_path):
 # Parser error handling (1A.1)
 # ---------------------------------------------------------------------------
 
-def test_encrypted_pdf_raises_value_error(tmp_path):
-    """Encrypted PDFs (or any FileDataError input) must surface as a
-    ValueError with a user-readable message, not an uncaught RuntimeError
-    leaking through to a 500. Different PDF libraries raise different
-    exception classes for encrypted PDFs; we assert on the error MESSAGE,
-    not the exception type, to stay portable."""
+def test_encrypted_pdf_raises_value_error(tmp_path, monkeypatch):
+    """The default backend must distinguish password protection from corruption."""
+    monkeypatch.setenv("TROVELL_PDF_BACKEND", "pdfplumber")
     # The PDF is written with pypdf, not PyMuPDF. PyMuPDF is AGPL and an
     # opt-in extra; a test that needs an encrypted PDF must not be the
     # reason every checkout installs it. pypdf is BSD-licensed, pure
@@ -211,15 +208,37 @@ def test_encrypted_pdf_raises_value_error(tmp_path):
         writer.write(fh)
 
     parser = UniversalParser()
-    with pytest.raises(ValueError, match=r"(?i)password|encrypt|unreadable"):
+    with pytest.raises(ValueError, match=r"password-protected.*[Rr]emove the password"):
         parser.parse(out.read_bytes(), "enc.pdf", "application/pdf")
 
 
-def test_corrupt_pdf_raises_value_error():
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "wrapped"])
+def test_password_error_without_a_message(monkeypatch, wrapped):
+    """Recognize a password error even when the exception text is empty."""
+    import pdfplumber
+    from pdfminer.pdfdocument import PDFPasswordIncorrect
+    from pdfplumber.utils.exceptions import PdfminerException
+
+    def fail_open(_stream):
+        if wrapped:
+            raise PdfminerException(PDFPasswordIncorrect())
+        raise PDFPasswordIncorrect()
+
+    # Newer pdfplumber versions include the inner type name in the message.
+    # Reproduce the empty message from 0.11.8 so text matching can't hide a regression.
+    monkeypatch.setattr(PdfminerException, "__str__", lambda self: "")
+    monkeypatch.setenv("TROVELL_PDF_BACKEND", "pdfplumber")
+    monkeypatch.setattr(pdfplumber, "open", fail_open)
+    with pytest.raises(ValueError, match=r"password-protected.*[Rr]emove the password"):
+        UniversalParser().parse(b"%PDF-", "enc.pdf", "application/pdf")
+
+
+def test_corrupt_pdf_raises_value_error(monkeypatch):
     """Random non-PDF bytes must produce a clean ValueError, not a
     PDF-library RuntimeError leaking to a 500."""
+    monkeypatch.setenv("TROVELL_PDF_BACKEND", "pdfplumber")
     parser = UniversalParser()
-    with pytest.raises(ValueError, match=r"(?i)corrupt|unreadable"):
+    with pytest.raises(ValueError, match="PDF is corrupt or unreadable"):
         parser.parse(b"this is definitely not a pdf", "bad.pdf", "application/pdf")
 
 

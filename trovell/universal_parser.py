@@ -699,12 +699,7 @@ class UniversalParser:
     # -- PDF ----------------------------------------------------------------
 
     def _parse_pdf(self, file_bytes: bytes) -> list[ParsedElement]:
-        # Opening a PDF raises on a corrupt or empty stream, and on an
-        # encrypted PDF it raises whatever that library calls a
-        # password error. Different libraries expose different
-        # exception classes for the encrypted case, so we catch
-        # broadly by module and distinguish by message text rather than
-        # by exception type.
+        # Distinguish password protection from corrupt or empty input.
         # These are USER errors — the caller passed bad input — so they
         # surface as a 400-class message in the job's error field, not
         # as a 500. Wrapping here keeps the rest of the pipeline free of
@@ -719,10 +714,15 @@ class UniversalParser:
         except Exception as exc:
             exc_module = getattr(type(exc), "__module__", "") or ""
             if any(hint in exc_module.lower() for hint in ("fitz", "pymupdf", "pdfplumber", "pdfminer")):
+                # pdfplumber wraps the original error in args[0]. Check the
+                # type name so other backends don't need to import pdfminer.
+                password_error = type(exc).__name__ == "PDFPasswordIncorrect" or (
+                    bool(exc.args) and type(exc.args[0]).__name__ == "PDFPasswordIncorrect"
+                )
                 msg = str(exc).lower()
-                if "password" in msg or "encrypt" in msg or "permission" in msg:
+                if password_error or "password" in msg or "encrypt" in msg or "permission" in msg:
                     raise ValueError(
-                        "PDF is password-protected. Encrypted PDFs are not supported."
+                        "PDF is password-protected. Remove the password and try again."
                     ) from None
                 raise ValueError(f"PDF is corrupt or unreadable: {exc}") from None
             raise
