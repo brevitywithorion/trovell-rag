@@ -23,7 +23,7 @@ import uuid
 from trovell.adapters import build_store
 from trovell.config import data_path, env_bool, env_float, env_int, env_str
 from trovell.embedder_config import build_embedder, default_base_url
-from trovell.errors import NoReadableContentError
+from trovell.errors import NoReadableContentError, dependency_failure
 from trovell.job_store import JobStore
 from trovell.pipeline import run_ingestion
 from trovell.smart_chunker import DEFAULT_CHUNKING_MODE
@@ -57,6 +57,12 @@ JOB_TIMEOUT_SECONDS = env_float("WORKER_JOB_TIMEOUT")
 # document that hangs the parser used to be released and retried for
 # ever; it now fails and stays failed.
 MAX_JOB_ATTEMPTS = env_int("MAX_JOB_ATTEMPTS")
+
+# How long a job waits before it is tried again after a dependency
+# was briefly down. The wait grows with each attempt, so a broken
+# dependency is not hammered and a brief one is waited out.
+RETRY_BASE_SECONDS = env_float("WORKER_RETRY_BASE_SECONDS")
+RETRY_MAX_SECONDS = env_float("WORKER_RETRY_MAX_SECONDS")
 
 # How long a finished job row is kept. The row is the record of what
 # happened; the payload it carried was the user's document.
@@ -187,6 +193,56 @@ def _disarm_job_timeout() -> None:
         pass
 
 
+def _retry_delay(attempts: int) -> float:
+    """How long to wait before the next attempt of a requeued job."""
+    delay = RETRY_BASE_SECONDS * (2 ** max(0, attempts - 1))
+    if RETRY_MAX_SECONDS > 0:
+        delay = min(delay, RETRY_MAX_SECONDS)
+    return delay
+
+
+def _dependency_failure_handler(job: dict, job_store):
+    """What the worker does when a dependency was briefly down.
+
+    The document is fine — the embedder or the vector store was not
+    there. Failing the job would lose the document over a blip in
+    somebody else's service, so the job goes back in the queue and is
+    tried again. The attempts are a bound: a dependency that stays
+    down must not keep a job in the queue for ever.
+    """
+    job_id = job["job_id"]
+    attempts = int(job.get("attempts") or 0)
+
+    def handle(exc: BaseException) -> None:
+        if attempts >= MAX_JOB_ATTEMPTS:
+            log.error(
+                "job %s: %s is still not available after %s attempt(s) "
+                "(%s: %s); giving up",
+                job_id, dependency_failure(exc) or "a dependency",
+                attempts, type(exc).__name__, exc,
+            )
+            job_store.update(
+                job_id,
+                status="failed",
+                error=f"gave up after {attempts} attempt(s): {exc}",
+            )
+            return
+        delay = _retry_delay(attempts)
+        log.warning(
+            "job %s: %s is not available (%s: %s); retrying in %.0fs "
+            "(attempt %s of %s)",
+            job_id, dependency_failure(exc) or "a dependency",
+            type(exc).__name__, exc, delay, attempts + 1, MAX_JOB_ATTEMPTS,
+        )
+        job_store.requeue(
+            job_id,
+            delay_seconds=delay,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+
+    return handle
+
+
 def _process_one(job: dict, parser, vision, ocr_adapter, embedder, db, job_store) -> None:
     """Run one claimed job end-to-end. Updates job status on success/failure.
     The job is already status='running' (set by claim_next)."""
@@ -242,6 +298,7 @@ def _process_one(job: dict, parser, vision, ocr_adapter, embedder, db, job_store
             job_id, doc_id, file_bytes, filename, mime,
             parser_for_this_call, embedder, db, job_store,
             chunking_mode=chunking_mode, chunking_config=chunking_config,
+            on_dependency_failure=_dependency_failure_handler(job, job_store),
         )
         log.info("job %s: complete", job_id)
     except TimeoutError:
@@ -255,10 +312,11 @@ def _process_one(job: dict, parser, vision, ocr_adapter, embedder, db, job_store
         # log rather than a traceback.
         log.error("job %s: %s", job_id, exc)
     except Exception as exc:
-        # run_ingestion already updates status to failed; we wrap here
-        # so ops gets the traceback.
+        # run_ingestion already updates the status — `failed` for a
+        # document that is bad, or back in the queue for a dependency
+        # that was down. Either way the traceback is for ops.
         log.error(
-            "job %s: failed (%s: %s)\n%s",
+            "job %s: ingest raised (%s: %s)\n%s",
             job_id, type(exc).__name__, exc, traceback.format_exc(),
         )
     finally:

@@ -10,9 +10,30 @@ obvious, the error says it.
 """
 from __future__ import annotations
 
+import errno
 from typing import Dict, Iterable, Optional
 
-__all__ = ["TrovellSetupError", "NoReadableContentError"]
+__all__ = [
+    "TrovellSetupError",
+    "NoReadableContentError",
+    "mark_dependency_failure",
+    "dependency_failure",
+]
+
+#: The attribute a dependency failure carries. See
+#: :func:`mark_dependency_failure`.
+DEPENDENCY_ATTR = "trovell_dependency"
+
+#: The errno values that mean "the peer is not there".
+_UNREACHABLE_ERRNOS = frozenset({
+    errno.ECONNREFUSED,
+    errno.ECONNRESET,
+    errno.ECONNABORTED,
+    errno.EHOSTUNREACH,
+    errno.ENETUNREACH,
+    errno.ENETDOWN,
+    errno.EPIPE,
+})
 
 
 class TrovellSetupError(Exception):
@@ -83,3 +104,81 @@ class NoReadableContentError(ValueError):
         self.message = message
         self.skipped_elements = int(skipped_elements)
         self.skipped_reasons: Dict[str, int] = dict(skipped_reasons or {})
+
+
+def _is_unreachable(exc: BaseException) -> bool:
+    """True when the failure was a dependency not answering.
+
+    The distinction matters: a dependency that is *down* is worth
+    retrying, a dependency that is *misconfigured* is not. A rejected
+    API key or a dimension mismatch will fail the same way on the
+    next attempt, so retrying it only delays the operator's fix.
+    """
+    seen = set()
+    current: Optional[BaseException] = exc
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover - httpx is a hard dependency
+        httpx = None  # type: ignore[assignment]
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+
+        # The peer was not there, or it stopped answering.
+        if isinstance(current, (ConnectionError, TimeoutError)):
+            return True
+        if isinstance(current, OSError) and current.errno in _UNREACHABLE_ERRNOS:
+            return True
+
+        # httpx does not derive from the builtin ConnectionError.
+        if httpx is not None and isinstance(
+            current, (httpx.NetworkError, httpx.TimeoutException)
+        ):
+            return True
+        if httpx is not None and isinstance(current, httpx.HTTPStatusError):
+            # The endpoint answered, but it is overloaded or broken.
+            # A 4xx is our fault and will not change on a retry.
+            status = current.response.status_code
+            if status == 429 or status >= 500:
+                return True
+
+        # psycopg raises its own OperationalError when Postgres is not
+        # there, and the pool raises PoolTimeout when it cannot get a
+        # connection. They are matched by name so that psycopg stays
+        # optional.
+        cls = type(current)
+        if cls.__module__.startswith(("psycopg", "psycopg_pool")) and cls.__name__ in (
+            "OperationalError",
+            "InterfaceError",
+            "PoolTimeout",
+        ):
+            return True
+
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def mark_dependency_failure(exc: BaseException, dependency: str) -> None:
+    """Record that this failure was a dependency being unavailable.
+
+    The exception is neither replaced nor wrapped: the HTTP path
+    still needs its own type, to answer 503 rather than 500. The
+    marker is for the queue path, which has to tell "the store is
+    down" from "this document is bad" — the first is retried, the
+    second is not, and a worker that cannot tell them apart loses
+    every queued document during a dependency blip.
+
+    Only a dependency that was not *answering* is marked. One that is
+    answering but unhappy (a rejected key, a wrong dimension) fails
+    the same way on the next attempt, so it is left alone.
+    """
+    if not _is_unreachable(exc):
+        return
+    try:
+        setattr(exc, DEPENDENCY_ATTR, dependency)
+    except AttributeError:  # pragma: no cover - exotic exception types
+        pass
+
+
+def dependency_failure(exc: BaseException) -> Optional[str]:
+    """The dependency that was unavailable, or None if it was not one."""
+    return getattr(exc, DEPENDENCY_ATTR, None)

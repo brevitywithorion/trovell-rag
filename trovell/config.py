@@ -215,6 +215,13 @@ DEFAULTS: Dict[str, str] = {
     # the stale sweep is reclaimed by another worker while the first
     # is still working on it.
     "WORKER_JOB_TIMEOUT": "1500",
+    # How long a job waits before it is tried again after the embedder
+    # or the vector store was briefly down. The wait doubles with each
+    # attempt, up to the cap: a broken dependency is not hammered, and
+    # a brief one is waited out rather than turned into a lost
+    # document.
+    "WORKER_RETRY_BASE_SECONDS": "30",
+    "WORKER_RETRY_MAX_SECONDS": "300",
     # -- misc --------------------------------------------------------------
     "LOG_LEVEL": "INFO",
     # The address `trovell serve` binds. Loopback by default: a fresh
