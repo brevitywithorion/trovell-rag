@@ -2727,11 +2727,28 @@ class UniversalParser:
         except KeyError:
             raise ValueError("EPUB missing META-INF/container.xml") from None
 
+        def _parse_xml_no_doctype(xml_bytes: bytes, label: str):
+            import xml.parsers.expat as _expat
+
+            def _reject_doctype(*_args, **_kwargs):
+                raise ValueError(
+                    f"EPUB {label} contains a disallowed XML DOCTYPE or entity declaration"
+                )
+
+            guard = _expat.ParserCreate()
+            guard.StartDoctypeDeclHandler = _reject_doctype
+            guard.EntityDeclHandler = _reject_doctype
+            try:
+                guard.Parse(xml_bytes, True)
+            except _expat.ExpatError as exc:
+                raise ValueError(f"EPUB {label} is malformed: {exc}") from None
+            try:
+                return _ET.fromstring(xml_bytes)
+            except _ET.ParseError as exc:
+                raise ValueError(f"EPUB {label} is malformed: {exc}") from None
+
         ns = {"cn": "urn:oasis:names:tc:opendocument:xmlns:container"}
-        try:
-            container_root = _ET.fromstring(container_xml)
-        except _ET.ParseError as exc:
-            raise ValueError(f"EPUB container.xml is malformed: {exc}") from None
+        container_root = _parse_xml_no_doctype(container_xml, "container.xml")
         rootfile = container_root.find(".//cn:rootfile", ns)
         if rootfile is None:
             raise ValueError("EPUB container.xml has no rootfile pointer")
@@ -2745,10 +2762,7 @@ class UniversalParser:
             raise ValueError(f"EPUB references missing OPF: {opf_path}") from None
 
         opf_ns = {"opf": "http://www.idpf.org/2007/opf"}
-        try:
-            opf_root = _ET.fromstring(opf_xml)
-        except _ET.ParseError as exc:
-            raise ValueError(f"EPUB OPF is malformed: {exc}") from None
+        opf_root = _parse_xml_no_doctype(opf_xml, "OPF")
 
         # Map id → href from manifest.
         id_to_href: dict[str, str] = {}
