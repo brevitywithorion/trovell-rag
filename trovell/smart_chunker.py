@@ -697,10 +697,22 @@ def _process_run(run_elements: list[ParsedElement], breadcrumb: list[str],
 
 def chunk_elements(elements: list[ParsedElement], doc_id: str, file_name: str,
                     target_chars: int = DEFAULT_TARGET_CHARS,
-                    overlap_chars: int = DEFAULT_OVERLAP_CHARS) -> list[ChunkRecord]:
+                    overlap_chars: int = DEFAULT_OVERLAP_CHARS,
+                    section_context: Optional[list[str]] = None) -> list[ChunkRecord]:
+    """Chunk a document's elements.
+
+    `section_context` seeds the heading breadcrumb for elements that
+    carry no heading of their own. It exists for the parent-child
+    strategy, which re-chunks a parent's TEXT: the text has no heading
+    element left to read the breadcrumb from, so the parent's own
+    section path has to be handed in explicitly — otherwise every child
+    is written with `section_path=[]` and an embedding with no heading
+    context at all.
+    """
     chunks: list[ChunkRecord] = []
     run_buffer: list[ParsedElement] = []
-    pending_context: list[str] = []            # heading breadcrumb not yet attached to a chunk
+    # heading breadcrumb not yet attached to a chunk
+    pending_context: list[str] = list(section_context or [])
     pending_orphan_headings: list[ParsedElement] = []   # consecutive headings not yet resolved
     pending_caption: Optional[ParsedElement] = None     # short paragraph held to prepend onto next atomic
 
@@ -1162,6 +1174,12 @@ def _chunk_parent_child(elements: list[ParsedElement], doc_id: str,
             [pseudo_el], doc_id, file_name,
             target_chars=cfg.target_chars,
             overlap_chars=cfg.overlap_chars,
+            # The parent's TEXT carries no heading element, so the
+            # chunker has nothing to read the breadcrumb from — hand
+            # the parent's own section path in, or every child is
+            # written with section_path=[] and an embedding with no
+            # heading context.
+            section_context=list(parent.source.section_path),
         )
         # Wire the parent-child links. Children's chunk_ids and the
         # parent's child_ids are populated in place.
