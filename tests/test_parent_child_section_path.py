@@ -98,8 +98,7 @@ class TestContextRichChildrenCarryTheSectionPath:
         for child in children:
             parent = by_id[child.parent_id]
             assert child.source.section_path == parent.source.section_path, (
-                "child section_path %r != parent section_path %r"
-                % (child.source.section_path, parent.source.section_path)
+                f"child section_path {child.source.section_path!r} != parent section_path {parent.source.section_path!r}"
             )
 
     def test_the_path_is_not_simply_empty(self):
