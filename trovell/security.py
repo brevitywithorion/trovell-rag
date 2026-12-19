@@ -228,6 +228,31 @@ def log_redacted_traceback(exc: BaseException, where: str) -> None:
     )
 
 
+_JOB_ERROR_MAX_CHARS = 500
+_URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"<>]+")
+_UNIX_PATH_RE = re.compile(r"(?<![\w.-])/(?:[\w.@+-]+/)+[\w.@+-]*")
+_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\(?:[^\s'\"<>\\]+\\)*[^\s'\"<>\\]*")
+
+
+def sanitize_job_error(exc: BaseException, max_chars: int = _JOB_ERROR_MAX_CHARS) -> str:
+    """Return a redacted, length-capped summary suitable for storing on a
+    failed job row and serving over the API.
+
+    Strips URLs and filesystem paths and caps the length at `max_chars`
+    (default 500). Callers should log the full exception server-side.
+    """
+    raw = str(exc) or type(exc).__name__
+    cleaned = _URL_RE.sub("[redacted-url]", raw)
+    cleaned = _WIN_PATH_RE.sub("[redacted-path]", cleaned)
+    cleaned = _UNIX_PATH_RE.sub("[redacted-path]", cleaned)
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars <= 3:
+        return cleaned[:max_chars]
+    return cleaned[: max_chars - 3].rstrip() + "..."
+
+
 # Path traversal
 # -------------
 #

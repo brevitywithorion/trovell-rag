@@ -389,10 +389,13 @@ def run_ingestion(job_id: str, doc_id: str, file_bytes: bytes, filename: str, mi
         # the exception, so the row records why without reading the
         # parser's state again — the parser is shared, and its state
         # belongs to whichever parse ran last.
+        from trovell.security import sanitize_job_error
+
+        log.exception("job %s failed with no readable content", job_id)
         job_store.update(
             job_id,
             status="failed",
-            error=str(e),
+            error=sanitize_job_error(e),
             skipped_elements=e.skipped_elements,
             skipped_reasons=format_skipped(e.skipped_reasons),
         )
@@ -406,7 +409,10 @@ def run_ingestion(job_id: str, doc_id: str, file_bytes: bytes, filename: str, mi
             # document.
             on_dependency_failure(e)
         else:
-            job_store.update(job_id, status="failed", error=str(e))
+            from trovell.security import sanitize_job_error
+
+            log.exception("job %s failed", job_id)
+            job_store.update(job_id, status="failed", error=sanitize_job_error(e))
         # The failure is recorded on the job row *and* raised. Swallowing
         # it here meant the worker logged "complete" for a job that had
         # failed, and the HTTP path answered 200 for a document that was
