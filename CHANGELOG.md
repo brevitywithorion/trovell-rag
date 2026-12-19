@@ -81,6 +81,21 @@ the confidence interval at R@5, and outside it at R@10.
 
 ### Fixed
 
+- The `context_rich` chunking preset stripped the section path from
+  every searchable chunk. The preset re-chunks a parent's text to make
+  its children, and that text carries no heading element, so the
+  children were written with `section_path: []` and an embedding with
+  no heading context — while the parents kept the correct path. Every
+  hit from a `context_rich` corpus therefore reported an empty
+  `section_path`, and the dense ranking lost exactly the signal the
+  preset exists to add. A child now carries the path of the parent it
+  was cut from, and its embedding carries the heading breadcrumb: on
+  the 29-document benchmark corpus the share of `context_rich` chunks
+  carrying a section path goes from 23% to 92%, and the share whose
+  embedding carries a heading breadcrumb from 28% to 97%. A corpus
+  ingested before this change keeps its empty paths until it is
+  re-ingested.
+
 - Page numbers were fabricated for every non-PDF format. The parser
   counted a document's headings and wrote the count into the page
   number, so a three-page document with ten headings reported "page
