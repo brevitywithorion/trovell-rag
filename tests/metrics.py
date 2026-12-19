@@ -115,9 +115,8 @@ def evidence_in_context(
       - This metric requires `answer_phrase` to be supplied per
         query in the ground truth. Fixtures without it report
         `None` and are not aggregated into a fixture-level mean.
-      - Case-insensitive by default; pass a lowercase `answer_phrase`
-        to get case-sensitive matching (the comparison does
-        `phrase.lower() in text.lower()`).
+      - Matching is always case-insensitive (`answer_phrase.lower() in
+        text.lower()`).
 
     Args:
         hits: top-k hit dicts from `retrieve_and_rerank`. Each hit
