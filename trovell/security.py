@@ -230,19 +230,42 @@ def log_redacted_traceback(exc: BaseException, where: str) -> None:
 
 _JOB_ERROR_MAX_CHARS = 500
 _URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"<>]+")
-_UNIX_PATH_RE = re.compile(r"(?<![\w.-])/(?:[\w.@+-]+/)+[\w.@+-]*")
+# Scheme-less connection details: user@host (optionally with :port), an
+# IPv4 address (optionally with :port), or host:port for localhost or a
+# dotted hostname.
+_USERINFO_HOST_RE = re.compile(
+    r"(?<![\w.+-])[\w.+-]+(?::[^\s'\"<>@/]*)?@"
+    r"(?:localhost|(?:[\w-]+\.)+[A-Za-z]{2,}|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9A-Fa-f:]+\])"
+    r"(?::\d{1,5})?(?![\w-])"
+)
+_IPV4_RE = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?![\w.])")
+_HOST_PORT_RE = re.compile(
+    r"(?<![\w.-])(?:localhost|(?:[\w-]+\.)+[A-Za-z]{2,}):\d{1,5}(?![\w.])"
+)
+# One or more path segments, so single-segment paths such as /data.pdf
+# and /uploads are covered as well as /srv/trovell/data/secret.pdf.
+_UNIX_PATH_RE = re.compile(r"(?<![\w./-])(?:/[\w.@+-]+)+/?")
 _WIN_PATH_RE = re.compile(r"[A-Za-z]:\\(?:[^\s'\"<>\\]+\\)*[^\s'\"<>\\]*")
 
 
-def sanitize_job_error(exc: BaseException, max_chars: int = _JOB_ERROR_MAX_CHARS) -> str:
+def sanitize_job_error(exc: BaseException | str, max_chars: int = _JOB_ERROR_MAX_CHARS) -> str:
     """Return a redacted, length-capped summary suitable for storing on a
     failed job row and serving over the API.
 
-    Strips URLs and filesystem paths and caps the length at `max_chars`
-    (default 500). Callers should log the full exception server-side.
+    Strips URLs, scheme-less hosts and logins (``10.0.0.5:5432``,
+    ``admin@db.internal``) and filesystem paths, and caps the length at
+    `max_chars` (default 500). Accepts an exception or an already
+    formatted message string. Callers should log the full exception
+    server-side.
     """
-    raw = str(exc) or type(exc).__name__
+    if isinstance(exc, str):
+        raw = exc
+    else:
+        raw = str(exc) or type(exc).__name__
     cleaned = _URL_RE.sub("[redacted-url]", raw)
+    cleaned = _USERINFO_HOST_RE.sub("[redacted-host]", cleaned)
+    cleaned = _IPV4_RE.sub("[redacted-host]", cleaned)
+    cleaned = _HOST_PORT_RE.sub("[redacted-host]", cleaned)
     cleaned = _WIN_PATH_RE.sub("[redacted-path]", cleaned)
     cleaned = _UNIX_PATH_RE.sub("[redacted-path]", cleaned)
     cleaned = " ".join(cleaned.split())

@@ -14,6 +14,7 @@ log = logging.getLogger("ingest.pipeline")
 # routes through the dispatcher so /jobs picks up the same chunking
 # the consumer-facing /ingest + /retrieval_lab endpoints use, and so
 # future preset/strategy changes propagate without a pipeline edit.
+from trovell.security import sanitize_job_error
 from trovell.smart_chunker import DEFAULT_CHUNKING_MODE, chunk_with_mode
 from trovell.universal_parser import PAGE_LEVEL_SKIP_REASONS, UniversalParser
 
@@ -389,8 +390,6 @@ def run_ingestion(job_id: str, doc_id: str, file_bytes: bytes, filename: str, mi
         # the exception, so the row records why without reading the
         # parser's state again — the parser is shared, and its state
         # belongs to whichever parse ran last.
-        from trovell.security import sanitize_job_error
-
         log.exception("job %s failed with no readable content", job_id)
         job_store.update(
             job_id,
@@ -409,8 +408,6 @@ def run_ingestion(job_id: str, doc_id: str, file_bytes: bytes, filename: str, mi
             # document.
             on_dependency_failure(e)
         else:
-            from trovell.security import sanitize_job_error
-
             log.exception("job %s failed", job_id)
             job_store.update(job_id, status="failed", error=sanitize_job_error(e))
         # The failure is recorded on the job row *and* raised. Swallowing

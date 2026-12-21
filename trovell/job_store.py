@@ -80,6 +80,8 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
+from trovell.security import sanitize_job_error
+
 # Job statuses. `pending` → `running` → `complete` | `failed`, with
 # `pending` again when a stale claim is released back to the queue.
 STATUS_PENDING = "pending"
@@ -394,6 +396,13 @@ class JobStore:
             k: (json.dumps(v) if isinstance(v, (list, dict)) else v)
             for k, v in fields.items()
         }
+        # Every writer of the error column goes through here: the HTTP
+        # ingestion path, the worker's failure branches, and requeue().
+        # Sanitizing at this one point means no path can persist raw
+        # exception text (URLs, hosts, credentials, filesystem paths)
+        # into a job row that the status API later serves.
+        if isinstance(encoded.get("error"), str):
+            encoded["error"] = sanitize_job_error(encoded["error"])
         set_clause = ", ".join(f"{k} = ?" for k in encoded)
         params = list(encoded.values()) + [time.time(), job_id]
         with self._lock:
