@@ -95,8 +95,8 @@ def evidence_in_context(
     For each hit in top-k, check whether `answer_phrase` (case-
     insensitive substring) appears in either the child `text` or the
     `parent_text`. The metric is 1.0 if any hit in top-k contains the
-    phrase, 0.0 otherwise. `None` is returned if the check is
-    undefined (empty hits or empty answer_phrase).
+    phrase, 0.0 otherwise. Zero hits return `0.0`. `None` is
+    returned only if `answer_phrase` is empty (undefined).
 
     This is the metric that surfaces parent-child's value-add: a flat
     child chunk might not contain the literal answer phrase, but the

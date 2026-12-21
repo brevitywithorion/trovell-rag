@@ -74,6 +74,18 @@ class TestNDCGAtK:
         grades = {"a": 3.0, "b": 2.0, "c": 1.0}
         assert ndcg_at_k(["a", "b", "c"], grades, k=3) == pytest.approx(1.0)
 
+    def test_unsorted_grades_with_top_k_truncation(self):
+        # Four grades in unsorted dict order: 1, 3, 0, 2.
+        # Ideal top-2 by grade is 3 then 2 (sorting), and the grades
+        # 1 and 0 are dropped (top-K truncation).
+        # ideal = 3/log2(2) + 2/log2(3)
+        # retrieved ["b", "c", ...] with k=2: grades 2, 1
+        # actual = 2/log2(2) + 1/log2(3)
+        grades = {"c": 1.0, "a": 3.0, "d": 0.0, "b": 2.0}
+        ideal = 3.0 / math.log2(2) + 2.0 / math.log2(3)
+        actual = 2.0 / math.log2(2) + 1.0 / math.log2(3)
+        assert ndcg_at_k(["b", "c", "a", "d"], grades, k=2) == pytest.approx(actual / ideal)
+
     def test_empty_ranking_or_zero_ideal_scores_zero(self):
         assert ndcg_at_k([], {"a": 3.0}, k=5) == 0.0
         assert ndcg_at_k(["a"], {}, k=5) == 0.0
