@@ -2730,14 +2730,33 @@ class UniversalParser:
         def _parse_xml_no_doctype(xml_bytes: bytes, label: str):
             import xml.parsers.expat as _expat
 
-            def _reject_doctype(*_args, **_kwargs):
-                raise ValueError(
+            def _disallowed() -> ValueError:
+                return ValueError(
                     f"EPUB {label} contains a disallowed XML DOCTYPE or entity declaration"
                 )
 
+            # Two guards, each blocking a different thing:
+            #
+            # - An internal subset (``<!DOCTYPE x [ ... ]>``) is the only
+            #   place a document can declare its own entities, so a DOCTYPE
+            #   that has one is refused here. A DOCTYPE that only names an
+            #   external DTD cannot declare entities and is left alone: that
+            #   is the standard EPUB 2 package header, and ElementTree
+            #   accepts it without expanding anything.
+            # - Any entity declaration is refused as well. It can only
+            #   appear inside an internal subset, so the DOCTYPE guard
+            #   already stops it; this keeps the entity check explicit
+            #   rather than implied by the subset flag.
+            def _reject_doctype(_name, _system_id, _public_id, has_internal_subset):
+                if has_internal_subset:
+                    raise _disallowed()
+
+            def _reject_entity(*_args):
+                raise _disallowed()
+
             guard = _expat.ParserCreate()
             guard.StartDoctypeDeclHandler = _reject_doctype
-            guard.EntityDeclHandler = _reject_doctype
+            guard.EntityDeclHandler = _reject_entity
             try:
                 guard.Parse(xml_bytes, True)
             except _expat.ExpatError as exc:
