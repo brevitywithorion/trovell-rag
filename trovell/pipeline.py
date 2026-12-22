@@ -390,7 +390,7 @@ def run_ingestion(job_id: str, doc_id: str, file_bytes: bytes, filename: str, mi
         # the exception, so the row records why without reading the
         # parser's state again — the parser is shared, and its state
         # belongs to whichever parse ran last.
-        log.exception("job %s failed with no readable content", job_id)
+        log.warning("job %s failed with no readable content: %s", job_id, e)
         job_store.update(
             job_id,
             status="failed",

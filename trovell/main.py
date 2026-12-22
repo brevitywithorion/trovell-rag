@@ -34,6 +34,7 @@ from trovell.security import (
     max_upload_bytes,
     redacted_traceback,
     require_api_key_if_configured,
+    sanitize_job_error,
 )
 from trovell.smart_chunker import DEFAULT_CHUNKING_MODE
 from trovell.universal_parser import UniversalParser
@@ -280,15 +281,27 @@ def _ingest_failure(exc: Exception) -> HTTPException:
       user's document may be fine; the deployment is not.
     * 500 — anything else. The message is redacted, so an internal
       path never reaches the client; the full traceback is in the log.
+
+    The 422 and 500 messages go through ``sanitize_job_error``, the
+    same redaction the job row gets, so the response does not hand
+    back what the row no longer stores.
     """
     if isinstance(exc, TrovellSetupError):
         return HTTPException(503, _explain(exc))
     if isinstance(exc, ValueError):
         # A parse failure: the message is written for the person who
-        # uploaded the file, so it is passed through as it is.
-        return HTTPException(422, str(exc))
+        # uploaded the file, so it stays readable — it is passed as a
+        # string, which keeps it free of an exception-type prefix. It
+        # still goes through the job-error sanitizer, so a URL, host or
+        # filesystem path in it is not echoed back to the client.
+        return HTTPException(422, sanitize_job_error(str(exc)))
     log_redacted_traceback(exc, where="ingest")
-    return HTTPException(500, f"ingestion failed: {redacted_traceback(exc)}")
+    # format_exception_only keeps the type and any exception notes;
+    # the sanitizer then strips URLs, hosts and paths, as the job row
+    # already does.
+    return HTTPException(
+        500, f"ingestion failed: {sanitize_job_error(redacted_traceback(exc))}"
+    )
 
 
 def _abort_startup(message: str) -> None:

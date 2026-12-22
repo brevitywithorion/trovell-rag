@@ -229,23 +229,81 @@ def log_redacted_traceback(exc: BaseException, where: str) -> None:
 
 
 _JOB_ERROR_MAX_CHARS = 500
-_URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"<>]+")
-# Scheme-less connection details: user@host (optionally with :port), an
-# IPv4 address (optionally with :port), or host:port for localhost or a
-# dotted hostname.
+# The scheme is capped at 32 characters. With an unbounded ``*`` a long
+# run of scheme characters that never reaches "://" is rescanned from
+# every position, which is quadratic; real schemes are far shorter.
+_URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]{0,31}://[^\s'\"<>]+")
+# Scheme-less connection details with an unambiguous host shape:
+# user@host (optionally with :port), an IPv4 address (optionally with
+# :port), or localhost:port. A generic ``name.tld:port`` rule is
+# deliberately not used: it also matched source locations such as
+# ``universal_parser.py:2730``.
 _USERINFO_HOST_RE = re.compile(
     r"(?<![\w.+-])[\w.+-]+(?::[^\s'\"<>@/]*)?@"
     r"(?:localhost|(?:[\w-]+\.)+[A-Za-z]{2,}|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9A-Fa-f:]+\])"
     r"(?::\d{1,5})?(?![\w-])"
 )
 _IPV4_RE = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?![\w.])")
-_HOST_PORT_RE = re.compile(
-    r"(?<![\w.-])(?:localhost|(?:[\w-]+\.)+[A-Za-z]{2,}):\d{1,5}(?![\w.])"
+_LOCALHOST_PORT_RE = re.compile(r"(?<![\w.-])localhost:\d{1,5}(?![\w.])")
+# A bare dotted hostname, optionally with :port, such as the
+# ``db.internal`` in "could not connect to db.internal: Connection
+# refused". Tokens whose last label is a file extension are left
+# alone, so ``universal_parser.py`` and ``report.pdf`` survive; see
+# ``_redact_bare_host``.
+_BARE_HOST_RE = re.compile(
+    r"(?<![\w./@-])(?:[\w-]+\.)+[A-Za-z]{2,}(?::\d{1,5})?(?![\w-])"
 )
+# Extensions of source, config and document files that show up in
+# exception text. A dotted token ending in one of these is read as a
+# file name, not a host.
+_FILE_EXTENSIONS = frozenset({
+    # source and config
+    "py", "pyi", "pyc", "js", "mjs", "cjs", "ts", "tsx", "jsx", "java", "kt",
+    "go", "rs", "rb", "php", "c", "h", "cpp", "hpp", "cs", "swift", "sh",
+    "sql", "json", "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "xml",
+    "lock", "log",
+    # documents the parser accepts, and archives
+    "txt", "md", "rst", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+    "odt", "rtf", "csv", "tsv", "htm", "html", "eml", "epub",
+    "zip", "gz", "tar", "bz2", "xz",
+})
 # One or more path segments, so single-segment paths such as /data.pdf
 # and /uploads are covered as well as /srv/trovell/data/secret.pdf.
 _UNIX_PATH_RE = re.compile(r"(?<![\w./-])(?:/[\w.@+-]+)+/?")
 _WIN_PATH_RE = re.compile(r"[A-Za-z]:\\(?:[^\s'\"<>\\]+\\)*[^\s'\"<>\\]*")
+
+# The regexes only ever need to see a little more than what can be
+# stored: the output is capped at `max_chars`. Scanning a bounded
+# prefix keeps a multi-megabyte exception message from being run
+# through every pattern in full.
+_SCAN_FACTOR = 100
+# How far before the cut to look for whitespace. A token that straddles
+# the scan cut is only scanned when this much text before the cut holds
+# no token boundary; otherwise the cut would split it and could leave a
+# partial URL, host or path that no pattern recognises.
+_SCAN_BOUNDARY_WINDOW = 1000
+
+
+def _redact_bare_host(match: re.Match[str]) -> str:
+    token = match.group(0)
+    host = token.split(":", 1)[0]
+    if host.rsplit(".", 1)[-1].lower() in _FILE_EXTENSIONS:
+        return token
+    return "[redacted-host]"
+
+
+def _scan_prefix(raw: str, limit: int) -> str:
+    """Return at most the first `limit` characters' worth of `raw`,
+    cut at whitespace so no token is split."""
+    if len(raw) <= limit:
+        return raw
+    window_start = max(0, limit - _SCAN_BOUNDARY_WINDOW)
+    cut = raw.rfind(" ", window_start, limit)
+    for sep in ("\t", "\n", "\r"):
+        cut = max(cut, raw.rfind(sep, window_start, limit))
+    if cut >= window_start:
+        return raw[:cut]
+    return raw[:limit]
 
 
 def sanitize_job_error(exc: BaseException | str, max_chars: int = _JOB_ERROR_MAX_CHARS) -> str:
@@ -253,19 +311,33 @@ def sanitize_job_error(exc: BaseException | str, max_chars: int = _JOB_ERROR_MAX
     failed job row and serving over the API.
 
     Strips URLs, scheme-less hosts and logins (``10.0.0.5:5432``,
-    ``admin@db.internal``) and filesystem paths, and caps the length at
-    `max_chars` (default 500). Accepts an exception or an already
-    formatted message string. Callers should log the full exception
+    ``admin@db.internal``, ``db.internal``, ``localhost:6333``) and
+    filesystem paths, and caps the length at `max_chars` (default 500).
+    File names and source locations (``universal_parser.py:2730``) are
+    kept.
+
+    Accepts an exception or an already formatted message string. An
+    exception is rendered as ``ExcType: message``, the same format the
+    worker stores; a string is sanitized as it is, so re-sanitizing a
+    stored value (as ``JobStore.update`` does) never adds a second
+    prefix. Sanitizing is idempotent. Only a bounded prefix of the
+    input is scanned. Callers should log the full exception
     server-side.
     """
     if isinstance(exc, str):
         raw = exc
     else:
-        raw = str(exc) or type(exc).__name__
+        message = str(exc)
+        name = type(exc).__name__
+        raw = f"{name}: {message}" if message else name
+    # A negative cap is meaningless here; treat it as zero.
+    max_chars = max(max_chars, 0)
+    raw = _scan_prefix(raw, max(max_chars, 1) * _SCAN_FACTOR)
     cleaned = _URL_RE.sub("[redacted-url]", raw)
     cleaned = _USERINFO_HOST_RE.sub("[redacted-host]", cleaned)
     cleaned = _IPV4_RE.sub("[redacted-host]", cleaned)
-    cleaned = _HOST_PORT_RE.sub("[redacted-host]", cleaned)
+    cleaned = _LOCALHOST_PORT_RE.sub("[redacted-host]", cleaned)
+    cleaned = _BARE_HOST_RE.sub(_redact_bare_host, cleaned)
     cleaned = _WIN_PATH_RE.sub("[redacted-path]", cleaned)
     cleaned = _UNIX_PATH_RE.sub("[redacted-path]", cleaned)
     cleaned = " ".join(cleaned.split())

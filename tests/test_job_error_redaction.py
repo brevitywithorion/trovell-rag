@@ -90,7 +90,7 @@ def test_run_ingestion_redacts_no_readable_content_error(caplog):
     )
     parser = _FailingParser(exc)
 
-    with caplog.at_level(logging.ERROR, logger="trovell.pipeline"):
+    with caplog.at_level(logging.WARNING, logger="ingest.pipeline"):
         with pytest.raises(NoReadableContentError):
             run_ingestion(
                 job_id="job-2",
@@ -110,4 +110,10 @@ def test_run_ingestion_redacts_no_readable_content_error(caplog):
     assert len(stored_error) <= 500
     assert "/tmp/private/upload.pdf" not in stored_error
     assert "internal.host" not in stored_error
-    assert any(rec.exc_info and "internal.host" in str(rec.exc_info[1]) for rec in caplog.records)
+    # A document with nothing readable in it is a fact about the
+    # document, logged as one line rather than a traceback (the worker
+    # logs it again on its side).
+    records = [rec for rec in caplog.records if rec.name == "ingest.pipeline"]
+    assert records
+    assert all(rec.levelno == logging.WARNING and rec.exc_info is None for rec in records)
+    assert any("internal.host" in rec.getMessage() for rec in records)

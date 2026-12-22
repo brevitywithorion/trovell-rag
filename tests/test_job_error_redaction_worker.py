@@ -41,7 +41,7 @@ def _assert_clean(stored):
 def test_single_segment_unix_paths_are_redacted(path):
     out = sanitize_job_error(RuntimeError(f"could not open {path} for reading"))
     assert path not in out
-    assert out == "could not open [redacted-path] for reading"
+    assert out == "RuntimeError: could not open [redacted-path] for reading"
 
 
 def test_multi_segment_and_trailing_slash_paths_still_redacted():
@@ -68,7 +68,7 @@ def test_slashes_that_are_not_paths_are_left_alone():
 def test_scheme_less_hosts_and_logins_are_redacted(host):
     out = sanitize_job_error(RuntimeError(f"connection to {host} refused"))
     assert host not in out
-    assert out == "connection to [redacted-host] refused"
+    assert out == "RuntimeError: connection to [redacted-host] refused"
 
 
 def test_sanitize_accepts_plain_strings_and_keeps_empty_string():
